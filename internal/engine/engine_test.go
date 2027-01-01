@@ -64,12 +64,16 @@ fake.dns.Record("r", { name: steier.stage, value: a.hash })
 func TestRuleBreaksStopThePass(t *testing.T) {
 	leakcheck.Check(t)
 	for src, code := range map[string]string{
-		`steier.asset("missing.txt")`:                          "E_ASSET_MISSING",
-		`steier.provider("./fake").s3.Bucket("b", { nme: 1 })`: "E_UNKNOWN_PROP",
-		`steier.provider("./fake").s3.Nope("b", {})`:           "E_UNKNOWN_TYPE",
+		`steier.asset("missing.txt")`:                                            "E_ASSET_MISSING",
+		`steier.provider("./fake").s3.Bucket("b", { nme: 1 })`:                   "E_UNKNOWN_PROP",
+		`steier.provider("./fake").s3.Nope("b", {})`:                             "E_UNKNOWN_TYPE",
+		`steier.provider("./fake", { regon: "x" })`:                              "E_UNKNOWN_PROP",
+		`steier.provider("./fake", { apiKey: "literal" })`:                       "E_SECRET_LITERAL",
+		`steier.provider("./fake", { region: steier.secret("r") })`:              "E_SECRET_LEAK",
+		`steier.provider("./fake", { region: "x", apiKey: steier.secret("k") })`: "",
 	} {
 		pl := planDir(t, map[string]string{"steier.js": src}, "dev")
-		if st := pl.Pass.Stop; st == nil || st.Code != code {
+		if st := pl.Pass.Stop; code == "" && st != nil || code != "" && (st == nil || st.Code != code) {
 			t.Errorf("%s: stop = %+v, want %s", src, st, code)
 		}
 	}

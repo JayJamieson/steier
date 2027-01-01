@@ -19,6 +19,10 @@ import (
 
 var schema = provider.Schema{
 	Name: "fake",
+	Config: provider.Fields{
+		{Name: "region", Type: provider.String},
+		{Name: "apiKey", Type: provider.String, Secret: true},
+	},
 	Types: map[string]provider.Type{
 		"s3.Bucket": {
 			Props: provider.Fields{

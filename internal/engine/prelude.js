@@ -347,6 +347,14 @@
   function provider(name, config) {
     if (!Object.hasOwn(PROVIDERS, name)) fail("E_UNKNOWN_PROVIDER", `no provider ${name}. There are ${Object.keys(PROVIDERS).sort().join(", ")}`);
     const inst = { name, config: config ?? {} };
+    const fields = PROVIDERS[name].config ?? {};
+    for (const k of Object.keys(inst.config)) {
+      const f = fields[k];
+      if (!f) fail("E_UNKNOWN_PROP", `provider ${name} has no config ${k}. It has ${Object.keys(fields).join(", ") || "none"}`);
+      const sec = hasSecret(inst.config[k]);
+      if (f.secret && !sec && inst.config[k] !== undefined) fail("E_SECRET_LITERAL", `config ${k} of provider ${name} takes a secret handle, not a literal`);
+      if (!f.secret && !f.secretOk && sec) fail("E_SECRET_LEAK", `config ${k} of provider ${name} is not a secret field`);
+    }
     return new Proxy({}, {
       get(t, svc) {
         if (typeof svc === "symbol") return undefined;
