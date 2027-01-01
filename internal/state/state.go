@@ -166,6 +166,14 @@ func (s *State) Drop(ctx context.Context, key string) error {
 	return s.saveLocked(ctx)
 }
 
+// clear forgets every row.
+func (s *State) clear(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Rows = map[string]*Row{}
+	return s.saveLocked(ctx)
+}
+
 // ProviderDirs returns each recorded provider's folder, by name.
 func (s *State) ProviderDirs() map[string]string {
 	s.mu.Lock()
