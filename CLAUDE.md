@@ -21,6 +21,6 @@ steier needs Go 1.27. If `go version` shows an older Go, put 1.27 first on `PATH
 - A secret's value is resolved only in Go, at the moment a provider uses it, and never enters a JavaScript VM, the state file or a journal. Anything a host module returns to JavaScript goes through `SecretResolver.Redact`.
 - The engine depends on `provider.Provider` and `provider.Registry` only. It never imports a provider package. `cmd/steier` registers the providers.
 - `cmd/steier` is a thin shell: flags, output formatting and exit codes. Behaviour lives in `internal/`.
-- Every Go, JavaScript and YAML file starts with an SPDX header, `SPDX-License-Identifier: MIT` in that file's comment syntax. Markdown files have none.
+- Every Go, JavaScript and YAML file starts with an SPDX header, `SPDX-License-Identifier: MIT` in that file's comment syntax. Markdown files have none. The planner scenarios in `testdata/scenarios/` are the one exception: their output names lines and columns, so a header would shift every location in `golden.txt`.
 - Dependencies are the standard library, ajar, the Slicer SDK and what they pull in. Ask before adding any other.
 - Prefer small commits, one concern each. Do not commit generated files or build output.

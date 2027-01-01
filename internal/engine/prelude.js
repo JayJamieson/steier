@@ -1,0 +1,423 @@
+// SPDX-License-Identifier: MIT
+
+(() => {
+  const ASSUME = JSON.parse(__ASSUME);
+  const STATE = JSON.parse(__STATE);
+  const nativeStringify = JSON.stringify;
+  const INFO = new WeakMap();
+  const isObj = (x) => (typeof x === "object" && x !== null) || typeof x === "function";
+  const lab = (x) => (isObj(x) ? INFO.get(x) : undefined);
+
+  const PROVIDERS = JSON.parse(__SCHEMA);
+  const READS = JSON.parse(__READS);
+  const ASSETS = JSON.parse(__ASSETS);
+  const typeSchema = (full) => {
+    const [provider, ...rest] = full.split(".");
+    return PROVIDERS[provider]?.types?.[rest.join(".")];
+  };
+  const readSchema = (full) => {
+    const [provider, ...rest] = full.split(".");
+    return PROVIDERS[provider]?.reads?.[rest.join(".")];
+  };
+
+  function where() {
+    for (const line of new Error().stack.split("\n")) {
+      const m = line.match(/([\w./-]+\.js):(\d+)(?::(\d+))?/);
+      if (m && m[1] !== "__entry.js") return `${m[1]}:${m[2]}`;
+    }
+    return "?";
+  }
+  const fail = (code, message, at) => __fail(nativeStringify({ code, message, at: at ?? where() }));
+  const refsOf = (i) => (i.kind === "join" ? i.parts.filter((p) => p.kind).map((p) => p.ref ?? "known") : [i.ref ?? i.key]);
+  function cutPlain(i, why, at) {
+    if (i.secret || i.kind === "secret") fail("E_SECRET_OP", `${why} on a secret handle`, at);
+    __cut(nativeStringify({ kind: "plain", why, at: at ?? where(), refs: refsOf(i) }));
+  }
+  function askBool(key, negate, i, at) {
+    if (Object.hasOwn(ASSUME, key)) return ASSUME[key] !== negate;
+    __cut(nativeStringify({ kind: "boolean", key, at: at ?? where(), refs: refsOf(i) }));
+  }
+
+  function make(info) {
+    const target = info.kind === "known" && Array.isArray(info.value) ? [] : {};
+    const p = new Proxy(target, handler(info));
+    INFO.set(p, info);
+    return p;
+  }
+  function wrapKnown(v, from) {
+    if (v === null || v === undefined || from.length === 0) return v;
+    const i = lab(v);
+    if (i) return i.kind === "known" ? make({ kind: "known", value: i.value, from: [...new Set([...i.from, ...from])] }) : v;
+    return make({ kind: "known", value: v, from });
+  }
+  const unwrapDeep = (v) => {
+    const i = lab(v);
+    if (i && i.kind === "known") return i.value;
+    return v;
+  };
+
+  function childOf(info, k) {
+    const t = info.type ?? {};
+    if (t.type === "object" && t.fields && Object.hasOwn(t.fields, k)) return { kind: "pending", root: info.root, ref: `${info.ref}.${k}`, type: t.fields[k] };
+    if (t.type === "list" && /^\d+$/.test(k)) return { kind: "pending", root: info.root, ref: `${info.ref}[${k}]`, type: t.of ?? {} };
+    return null;
+  }
+
+  function handler(info) {
+    return {
+      get(t, k) {
+        if (k === "then") return undefined;
+        if (info.kind === "known") {
+          const v = info.value;
+          if (k === Symbol.toPrimitive) return isObj(v) ? undefined : () => v;
+          if (k === Symbol.iterator) {
+            const it = v[Symbol.iterator];
+            if (!it) return undefined;
+            return function* () { for (const x of it.call(v)) yield wrapKnown(x, info.from); };
+          }
+          if (typeof k === "symbol") return undefined;
+          const m = isObj(v) ? v[k] : Object(v)[k];
+          if (typeof m === "function") return (...args) => wrapKnown(m.apply(v, args.map(unwrapDeep)), info.from);
+          return wrapKnown(m, info.from);
+        }
+        if (k === Symbol.toPrimitive) return (hint) => cutPlain(info, `used as a ${hint} value`);
+        if (k === Symbol.iterator) return () => cutPlain(info, "a loop or spread over it");
+        if (typeof k === "symbol") return undefined;
+        if (info.kind === "pending") {
+          const c = childOf(info, k);
+          if (c) return make(c);
+        }
+        return cutPlain(info, `.${String(k)} of it`);
+      },
+      has(t, k) {
+        if (info.kind === "known" && isObj(info.value)) return k in info.value;
+        return cutPlain(info, `"${String(k)}" in it`);
+      },
+      ownKeys() {
+        if (info.kind === "known" && isObj(info.value)) return Reflect.ownKeys(info.value).filter((k) => k !== "length" || !Array.isArray(info.value));
+        return cutPlain(info, "its keys or a spread of it");
+      },
+      getOwnPropertyDescriptor(t, k) {
+        if (info.kind === "known" && isObj(info.value)) {
+          if (!Object.hasOwn(info.value, k)) return undefined;
+          return { value: wrapKnown(info.value[k], info.from), enumerable: true, configurable: true, writable: true };
+        }
+        return cutPlain(info, "its keys");
+      },
+      set() { fail("E_PROGRAM", "a value from a resource is read-only"); },
+      defineProperty() { fail("E_PROGRAM", "a value from a resource is read-only"); },
+      deleteProperty() { fail("E_PROGRAM", "a value from a resource is read-only"); },
+    };
+  }
+
+  const isText = (v) => typeof v === "string" || (lab(v) && (lab(v).kind === "join" || lab(v).type?.type === "string" || lab(v).kind === "secret" || typeof lab(v).value === "string"));
+  function partsOf(v) {
+    const i = lab(v);
+    if (!i) return [{ text: String(v) }];
+    if (i.kind === "join") return i.parts;
+    return [i];
+  }
+  function join(list) {
+    const parts = [];
+    for (const v of list) for (const p of partsOf(v)) {
+      const last = parts[parts.length - 1];
+      if (p.text !== undefined && last && last.text !== undefined) last.text += p.text;
+      else if (p.text !== undefined) { if (p.text !== "") parts.push({ text: p.text }); }
+      else if (p.kind === "known") {
+        const text = String(p.value);
+        if (last && last.text !== undefined && !last.from) { parts.push({ text, from: p.from }); }
+        else parts.push({ text, from: p.from });
+      } else parts.push(p);
+    }
+    const secret = parts.some((p) => p.kind === "secret" || p.secret);
+    if (parts.every((p) => p.text !== undefined)) {
+      const from = [...new Set(parts.flatMap((p) => p.from ?? []))];
+      return wrapKnown(parts.map((p) => p.text).join(""), from);
+    }
+    return make({ kind: "join", parts, secret });
+  }
+
+  const NATIVE = {
+    "+": (a, b) => a + b, "-": (a, b) => a - b, "*": (a, b) => a * b, "/": (a, b) => a / b, "%": (a, b) => a % b,
+    "**": (a, b) => a ** b, "===": (a, b) => a === b, "!==": (a, b) => a !== b, "==": (a, b) => a == b,
+    "!=": (a, b) => a != b, "<": (a, b) => a < b, ">": (a, b) => a > b, "<=": (a, b) => a <= b, ">=": (a, b) => a >= b,
+  };
+  const keyOf = (v) => { const i = lab(v); return i ? (i.ref ?? i.key ?? "join") : nativeStringify(v); };
+  const isSecretish = (i) => i && (i.kind === "secret" || i.secret);
+
+  const __d = {
+    test(v, at) {
+      const i = lab(v);
+      if (!i) return v;
+      if (i.kind === "known") return !!i.value;
+      if (isSecretish(i)) fail("E_SECRET_BRANCH", "a branch on a secret handle", at);
+      if (i.kind === "join") {
+        if (i.parts.some((p) => p.text)) return true;
+        return askBool(`truthy:${refsOf(i).join("+")}`, false, i, at);
+      }
+      if (i.kind === "question") return askBool(i.key, i.negate, i, at);
+      return askBool(`truthy:${i.ref}`, false, i, at);
+    },
+    plain(v, at) {
+      const i = lab(v);
+      if (!i) return v;
+      if (i.kind === "known") return i.value;
+      if (isSecretish(i)) fail("E_SECRET_BRANCH", "a switch on a secret handle", at);
+      return cutPlain(i, "a switch on it", at);
+    },
+    unary(o, v, at) {
+      const i = lab(v);
+      if (!i) return o === "!" ? !v : o === "-" ? -v : o === "+" ? +v : typeof v;
+      if (o === "typeof") return __d.typeof(v, at);
+      if (i.kind === "known") return wrapKnown(o === "!" ? !i.value : o === "-" ? -i.value : +i.value, i.from);
+      if (isSecretish(i)) fail("E_SECRET_OP", `${o} on a secret handle`, at);
+      if (o === "!") {
+        if (i.kind === "question") return make({ ...i, negate: !i.negate });
+        if (i.kind === "join" && i.parts.some((p) => p.text)) return false;
+        return make({ kind: "question", key: `truthy:${refsOf(i).join("+")}`, negate: true, refs: refsOf(i) });
+      }
+      return cutPlain(i, `unary ${o}`, at);
+    },
+    typeof(v) {
+      const i = lab(v);
+      if (!i) return typeof v;
+      if (i.kind === "known") return typeof i.value;
+      if (i.kind === "question") return "boolean";
+      if (i.kind === "join" || i.kind === "secret") return "string";
+      const t = i.type?.type;
+      return t === "list" || t === "map" ? "object" : t ?? "object";
+    },
+    op(o, a, b, at) {
+      const ia = lab(a), ib = lab(b);
+      if (!ia && !ib) return NATIVE[o](a, b);
+      if ((!ia || ia.kind === "known") && (!ib || ib.kind === "known")) {
+        const from = [...new Set([...(ia?.from ?? []), ...(ib?.from ?? [])])];
+        if (o === "+" && (isText(a) || isText(b))) return join([a, b]);
+        return wrapKnown(NATIVE[o](ia ? ia.value : a, ib ? ib.value : b), from);
+      }
+      if (o === "+" && (isText(a) || isText(b))) return join([a, b]);
+      if (isSecretish(ia) || isSecretish(ib)) fail("E_SECRET_OP", `${o} on a secret handle`, at);
+      const pend = ia && ia.kind !== "known" ? ia : ib;
+      const other = pend === ia ? b : a;
+      if (o === "===" || o === "!==" || o === "==" || o === "!=") {
+        if (other === null || other === undefined) {
+          const neverNull = pend.kind === "pending" || pend.kind === "join";
+          if (neverNull) return o === "===" || o === "==" ? false : true;
+        }
+        const negate = o === "!==" || o === "!=";
+        const refs = [...(ia && ia.kind !== "known" ? refsOf(ia) : []), ...(ib && ib.kind !== "known" ? refsOf(ib) : [])];
+        return make({ kind: "question", key: `eq:${keyOf(a)}:${keyOf(b)}`, negate, refs });
+      }
+      if (o === "<" || o === ">" || o === "<=" || o === ">=") {
+        return make({ kind: "question", key: `${o}:${keyOf(a)}:${keyOf(b)}`, negate: false, refs: refsOf(pend) });
+      }
+      return cutPlain(pend, `arithmetic (${o})`, at);
+    },
+    and(a, bf, at) { return __d.test(a, at) ? bf() : a; },
+    or(a, bf, at) { return __d.test(a, at) ? a : bf(); },
+    nullish(a, bf, at) {
+      const i = lab(a);
+      if (!i) return a ?? bf();
+      if (i.kind === "known") return i.value === null || i.value === undefined ? bf() : a;
+      return a;
+    },
+    tpl(strs, vals, at) {
+      if (!vals.some(lab)) { let s = strs[0]; for (let k = 0; k < vals.length; k++) s += String(vals[k]) + strs[k + 1]; return s; }
+      const list = [strs[0]];
+      for (let k = 0; k < vals.length; k++) list.push(vals[k], strs[k + 1]);
+      return join(list);
+    },
+    stringify(v, replacer, space) {
+      if (!hasLabel(v)) return nativeStringify(v, replacer, space);
+      const out = [];
+      const w = (x) => {
+        const i = lab(x);
+        if (i && i.kind === "known") return w(i.value);
+        if (i && i.kind === "question") return cutPlain(i, "JSON.stringify of a comparison");
+        if (i) { out.push(x); return; }
+        if (Array.isArray(x)) { out.push("["); x.forEach((e, n) => { if (n) out.push(","); w(e === undefined ? null : e); }); out.push("]"); return; }
+        if (isObj(x)) {
+          out.push("{"); let first = true;
+          for (const k of Object.keys(x)) { if (x[k] === undefined) continue; if (!first) out.push(","); first = false; out.push(nativeStringify(k) + ":"); w(x[k]); }
+          out.push("}"); return;
+        }
+        out.push(nativeStringify(x));
+      };
+      w(v);
+      return join(out.map((p) => (typeof p === "string" ? p : p)));
+    },
+  };
+  function hasLabel(v, seen = new Set()) {
+    if (lab(v)) return true;
+    if (!isObj(v) || seen.has(v)) return false;
+    seen.add(v);
+    return Object.keys(v).some((k) => hasLabel(v[k], seen));
+  }
+  function hasSecret(v) {
+    const i = lab(v);
+    if (i) return isSecretish(i) || (i.kind === "join" && i.parts.some((p) => p.kind === "secret"));
+    if (!isObj(v)) return false;
+    return Object.keys(v).some((k) => hasSecret(v[k]));
+  }
+
+  function ser(v, deps) {
+    const i = lab(v);
+    if (i) {
+      switch (i.kind) {
+        case "record": deps.add(i.key); return { $record: i.key };
+        case "pending": if (i.root) deps.add(i.root); return { $pending: i.ref };
+        case "secret": return { $secret: i.ref };
+        case "known": for (const f of i.from) deps.add(f); return ser(i.value, deps);
+        case "question": return cutPlain(i, "a comparison on a value known after apply, passed as data");
+        case "join":
+          return { $join: i.parts.map((p) => {
+            if (p.text !== undefined) { for (const f of p.from ?? []) deps.add(f); return p.text; }
+            return ser(make(p), deps);
+          }) };
+      }
+    }
+    if (Array.isArray(v)) return v.map((x) => ser(x, deps));
+    if (isObj(v) && typeof v !== "function") {
+      const o = {};
+      for (const k of Object.keys(v)) { if (v[k] !== undefined && typeof v[k] !== "function") o[k] = ser(v[k], deps); }
+      return o;
+    }
+    return v;
+  }
+
+  const declared = new Set();
+  let prefix = "";
+  function declare(inst, type, id, props, options) {
+    const idInfo = lab(id);
+    if (idInfo || typeof id !== "string") fail("E_ID_DERIVED", `the ID of ${type} is built from a resource output`);
+    const schema = typeSchema(type);
+    const key = `${type}:${prefix}${id}`;
+    if (declared.has(key)) fail("E_DUPLICATE_KEY", `${key} is declared twice`);
+    declared.add(key);
+    props = props ?? {};
+    for (const k of Object.keys(props)) {
+      const ps = schema.props[k];
+      if (!ps) fail("E_UNKNOWN_PROP", `${type} has no prop ${k}. It has ${Object.keys(schema.props).join(", ")}`);
+      const sec = hasSecret(props[k]);
+      if (ps.secret && !sec && props[k] !== undefined) fail("E_SECRET_LITERAL", `${type}.${k} takes a secret handle, not a literal`);
+      if (!ps.secret && !ps.secretOk && sec) fail("E_SECRET_LEAK", `${type}.${k} is not a secret prop`);
+    }
+    const deps = new Set();
+    const sprops = ser(props, deps);
+    for (const d of options?.dependsOn ?? []) ser(d, deps);
+    deps.delete(key);
+    const sconfig = ser(inst.config, deps);
+    const row = STATE[key];
+    const text = nativeStringify(sprops);
+    const resolved = !text.includes('"$pending"');
+    const differs = (k) => nativeStringify(row.props[k]) !== nativeStringify(sprops[k]);
+    const propNames = [...new Set([...Object.keys(sprops), ...Object.keys(row?.props ?? {})])];
+    let action;
+    if (!row) action = "create";
+    else if (resolved && text === nativeStringify(row.props) && nativeStringify(sconfig) === nativeStringify(row.config ?? {})) action = "same";
+    else if (propNames.some((k) => schema.props[k]?.replace && differs(k))) action = "replace";
+    else action = "update";
+    __emit(nativeStringify({ key, type, provider: inst.name, config: sconfig, action, props: sprops, deps: [...deps].sort(), at: where() }));
+    const cache = Object.create(null);
+    const rec = new Proxy({}, {
+      get(t, k) {
+        if (typeof k === "symbol" || k === "then") return undefined;
+        const os = schema.outputs[k];
+        if (!os) {
+          const names = Object.keys(schema.outputs);
+          fail("E_NO_SUCH_ATTR", `${type} has no output ${k}. It has ${names.join(", ")}`);
+        }
+        if (!(k in cache)) {
+          let v;
+          if (action === "same" || (action === "update" && os.stable)) v = wrapKnown(row.outputs[k], [key]);
+          else if (os.echo && typeof props[os.echo] === "string") v = wrapKnown(props[os.echo], [key]);
+          else v = make({ kind: "pending", root: key, ref: `${key}.${k}`, type: os });
+          cache[k] = v;
+        }
+        return cache[k];
+      },
+      ownKeys() { return Object.keys(schema.outputs); },
+      getOwnPropertyDescriptor(t, k) { return Object.hasOwn(schema.outputs, k) ? { value: this.get(t, k), enumerable: true, configurable: true } : undefined; },
+    });
+    INFO.set(rec, { kind: "record", key });
+    return rec;
+  }
+
+  function provider(name, config) {
+    if (!Object.hasOwn(PROVIDERS, name)) fail("E_UNKNOWN_PROVIDER", `no provider ${name}. There are ${Object.keys(PROVIDERS).sort().join(", ")}`);
+    const inst = { name, config: config ?? {} };
+    return new Proxy({}, {
+      get(t, svc) {
+        if (typeof svc === "symbol") return undefined;
+        return new Proxy({}, {
+          get(t2, typeName) {
+            if (typeof typeName === "symbol") return undefined;
+            const full = `${name}.${svc}.${typeName}`;
+            if (typeSchema(full)) return (id, props, options) => declare(inst, full, id, props, options);
+            if (readSchema(full)) return (args) => {
+              if (hasLabel(args) || hasLabel(inst.config)) return make({ kind: "pending", ref: `read:${full}`, type: { type: "object" } });
+              const rk = nativeStringify([full, inst.config, args ?? {}]);
+              if (Object.hasOwn(READS, rk)) {
+                const r = READS[rk];
+                if (r.error) fail(r.error.code, r.error.message);
+                return r.value;
+              }
+              __cut(nativeStringify({ kind: "read", at: where(), read: { type: full, provider: name, config: inst.config, args: args ?? {}, key: rk } }));
+            };
+            fail("E_UNKNOWN_TYPE", `${name} has no ${svc}.${typeName}`);
+          },
+        });
+      },
+    });
+  }
+
+  function asset(path) {
+    path = String(path);
+    if (Object.hasOwn(ASSETS, path)) {
+      const a = ASSETS[path];
+      if (a.error) fail(a.error.code, a.error.message);
+      return { path, hash: a.hash };
+    }
+    __cut(nativeStringify({ kind: "asset", at: where(), path }));
+  }
+
+  globalThis.steier = Object.freeze({
+    provider,
+    stage: JSON.parse(__STAGE),
+    secret: (name) => make({ kind: "secret", ref: `secret:${name}` }),
+    asset,
+    component(id, fn) { const old = prefix; prefix = `${old}${id}/`; try { return fn(); } finally { prefix = old; } },
+  });
+
+  const RealDate = Date;
+  const nondet = () => fail("E_NONDETERMINISTIC", "a clock read");
+  globalThis.Date = new Proxy(RealDate, {
+    apply: nondet,
+    construct(t, args, nt) { if (args.length === 0) nondet(); return Reflect.construct(t, args, nt); },
+    get(t, k) { if (k === "now") return nondet; return Reflect.get(t, k); },
+  });
+  Math.random = () => fail("E_NONDETERMINISTIC", "a random number");
+
+  const anyPending = (xs) => { for (const x of xs) { const i = lab(x); if (i && i.kind !== "known") return i; } };
+  function guard(obj, name, why) {
+    const orig = obj[name];
+    Object.defineProperty(obj, name, { writable: true, configurable: true, value: { [name](...args) {
+      const self = this;
+      const i = anyPending(args) ?? (Array.isArray(self) || self instanceof Set || self instanceof Map ? anyPending([...(self instanceof Map ? self.keys() : self)]) : undefined);
+      if (i) cutPlain(i, why);
+      const s2 = Array.isArray(self) && self.some(lab) ? self.map(unwrapDeep) : self;
+      return orig.apply(s2, args.map(unwrapDeep));
+    } }[name] });
+  }
+  for (const m of ["includes", "indexOf", "lastIndexOf"]) guard(Array.prototype, m, `Array.${m} compares it by identity`);
+  for (const m of ["has", "add", "delete"]) guard(Set.prototype, m, `Set.${m} compares it by identity`);
+  for (const m of ["get", "set", "has", "delete"]) guard(Map.prototype, m, `Map.${m} compares it by identity`);
+  guard(Object, "is", "Object.is compares it by identity");
+
+  globalThis.__d = __d;
+  globalThis.__steierOutputs = (ns) => {
+    const deps = new Set(), out = {};
+    for (const k of Object.keys(ns)) out[k] = ser(ns[k], deps);
+    __outputs(nativeStringify({ outputs: out, deps: [...deps].sort() }));
+  };
+})();

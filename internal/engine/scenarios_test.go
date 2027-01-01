@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: MIT
+
+package engine
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/JayJamieson/steier/internal/fakeprovider"
+	"github.com/JayJamieson/steier/internal/leakcheck"
+	"github.com/JayJamieson/steier/internal/rewrite"
+	"github.com/JayJamieson/steier/provider"
+)
+
+var update = flag.Bool("update", false, "rewrite testdata/scenarios/golden.txt")
+
+const scenarioDir = "../../testdata/scenarios"
+
+// TestScenarios plans each scenario against the in-memory Go provider and
+// compares the plans with golden.txt. Each scenario's steier.js states what
+// it expects on its "// expect" line, which the output repeats.
+func TestScenarios(t *testing.T) {
+	leakcheck.Check(t)
+	ctx := context.Background()
+	rw, err := rewrite.New(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { rw.Close() })
+	reg := provider.NewRegistry()
+	reg.Register("fake", fakeprovider.New())
+	e := &Engine{Rewriter: rw, Providers: reg}
+
+	dirs, _ := filepath.Glob(filepath.Join(scenarioDir, "*"))
+	sort.Strings(dirs)
+	var b strings.Builder
+	for _, d := range dirs {
+		if fi, err := os.Stat(d); err != nil || !fi.IsDir() {
+			continue
+		}
+		proj, err := e.Load(ctx, d, "dev")
+		if err != nil {
+			fmt.Fprintf(&b, "== %s\n   LOAD ERROR %v\n", filepath.Base(d), err)
+			continue
+		}
+		state, _ := os.ReadFile(filepath.Join(d, "state.json"))
+		fmt.Fprintf(&b, "== %s\n   %s\n", filepath.Base(d), expectLine(t, d))
+		writePlan(&b, e.Plan(ctx, proj, state, NewLookups(), nil), "")
+	}
+	golden := filepath.Join(scenarioDir, "golden.txt")
+	if *update {
+		if err := os.WriteFile(golden, []byte(b.String()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := b.String(); got != string(want) {
+		t.Errorf("scenario plans differ from %s. Got:\n%s", golden, got)
+	}
+}
+
+func expectLine(t *testing.T, dir string) string {
+	src, err := os.ReadFile(filepath.Join(dir, EntryFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out string
+	for _, line := range strings.Split(string(src), "\n") {
+		if strings.HasPrefix(line, "// expect:") || strings.HasPrefix(line, "// expect (") {
+			out += strings.TrimSpace(strings.TrimPrefix(line, "//")) + " "
+		}
+	}
+	return out
+}
+
+func writePlan(b *strings.Builder, pl *Plan, indent string) {
+	if len(pl.Assume) > 0 {
+		keys := make([]string, 0, len(pl.Assume))
+		for k, v := range pl.Assume {
+			keys = append(keys, fmt.Sprintf("%s=%v", k, v))
+		}
+		sort.Strings(keys)
+		fmt.Fprintf(b, "%s  preview assuming %s\n", indent, strings.Join(keys, " "))
+	}
+	p := pl.Pass
+	for _, d := range p.Decls {
+		deps := ""
+		if len(d.Deps) > 0 {
+			deps = " deps=" + strings.Join(d.Deps, ",")
+		}
+		fmt.Fprintf(b, "%s      %-7s %s%s props=%s  (%s)\n", indent, d.Action, d.Key, deps, d.Props, d.At)
+	}
+	switch {
+	case p.Err != nil:
+		msg, _, _ := strings.Cut(p.Err.Error(), "\n")
+		fmt.Fprintf(b, "%s      ERROR %v\n", indent, msg)
+	case p.Stop != nil && p.Stop.Kind == StopError:
+		fmt.Fprintf(b, "%s      %s at %s: %s\n", indent, p.Stop.Code, p.Stop.At, p.Stop.Message)
+	case p.Stop != nil && p.Stop.Kind == StopPlain:
+		fmt.Fprintf(b, "%s      PLAIN CUT at %s: %s (on %s)\n", indent, p.Stop.At, p.Stop.Why, strings.Join(p.Stop.Refs, ","))
+	case p.Stop != nil:
+		fmt.Fprintf(b, "%s      BOOLEAN CUT at %s: %s\n", indent, p.Stop.At, p.Stop.Key)
+	default:
+		fmt.Fprintf(b, "%s      complete, outputs=%s\n", indent, p.Outputs)
+	}
+	for _, pv := range pl.Previews {
+		writePlan(b, pv, indent+"  ")
+	}
+}

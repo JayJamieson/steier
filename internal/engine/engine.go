@@ -1,0 +1,357 @@
+// SPDX-License-Identifier: MIT
+
+// Package engine runs a steier program to find out what it declares.
+//
+// One pass runs the rewritten program once in a fresh ajar sandbox with the
+// prelude installed. Outputs already in state are known values, and outputs
+// of resources not yet applied are pending. A pass ends early at a cut: a
+// decision on a pending value (boolean), any other use of one (plain), or a
+// read or asset the engine has not served yet. Plan runs passes, serving
+// reads and assets, and previews both answers of a boolean cut.
+package engine
+
+import (
+	"context"
+	"crypto/sha256"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing/fstest"
+	"time"
+
+	"github.com/JayJamieson/ajar/sandbox"
+	"github.com/JayJamieson/ajar/source"
+	"github.com/hajimehoshi/ekuma"
+
+	"github.com/JayJamieson/steier/internal/rewrite"
+	"github.com/JayJamieson/steier/provider"
+)
+
+//go:embed prelude.js
+var prelude string
+
+// EntryFile is the program's entry module in the project directory.
+const EntryFile = "steier.js"
+
+// Action is what applying a declaration would do.
+type Action string
+
+const (
+	Same    Action = "same"
+	Create  Action = "create"
+	Update  Action = "update"
+	Replace Action = "replace"
+	Delete  Action = "delete"
+)
+
+// Decl is one resource the program declared in a pass.
+type Decl struct {
+	Key      string          `json:"key"`
+	Type     string          `json:"type"`
+	Provider string          `json:"provider"`
+	Config   json.RawMessage `json:"config"`
+	Action   Action          `json:"action"`
+	Props    json.RawMessage `json:"props"`
+	Deps     []string        `json:"deps"`
+	At       string          `json:"at"`
+}
+
+// Resolved reports whether the declaration holds no pending value, so it can
+// be applied.
+func (d Decl) Resolved() bool {
+	return !strings.Contains(string(d.Props)+string(d.Config), `"$pending"`)
+}
+
+// ReadReq is a read the program asked for.
+type ReadReq struct {
+	Type     string          `json:"type"`
+	Provider string          `json:"provider"`
+	Config   json.RawMessage `json:"config"`
+	Args     json.RawMessage `json:"args"`
+	Key      string          `json:"key"`
+}
+
+// StopKind says why a pass ended early.
+type StopKind string
+
+const (
+	StopBoolean StopKind = "boolean" // a decision on a pending value
+	StopPlain   StopKind = "plain"   // any other use of a pending value
+	StopRead    StopKind = "read"    // a read the engine has not served
+	StopAsset   StopKind = "asset"   // an asset the engine has not hashed
+	StopError   StopKind = "error"   // the program broke a rule, with Code
+)
+
+// Stop is where and why a pass ended early.
+type Stop struct {
+	Kind    StopKind `json:"kind"`
+	Code    string   `json:"code,omitempty"`
+	Key     string   `json:"key,omitempty"`
+	Why     string   `json:"why,omitempty"`
+	Message string   `json:"message,omitempty"`
+	At      string   `json:"at"`
+	Refs    []string `json:"refs,omitempty"`
+	Read    *ReadReq `json:"read,omitempty"`
+	Path    string   `json:"path,omitempty"`
+}
+
+// Pass is the result of running the program once.
+type Pass struct {
+	Decls   []Decl
+	Outputs json.RawMessage
+	Stop    *Stop
+	Err     error
+}
+
+// Complete reports whether the program ran to its end.
+func (p Pass) Complete() bool { return p.Err == nil && p.Stop == nil }
+
+var errStop = errors.New("steier: pass ended by the host")
+
+// Failure is a read or asset that failed, as the program sees it.
+type Failure struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// ReadResult is a served read.
+type ReadResult struct {
+	Value json.RawMessage `json:"value,omitempty"`
+	Error *Failure        `json:"error,omitempty"`
+}
+
+// AssetResult is a hashed asset.
+type AssetResult struct {
+	Hash  string   `json:"hash,omitempty"`
+	Error *Failure `json:"error,omitempty"`
+}
+
+// Lookups holds what the engine has served to the program: reads by their
+// key and assets by path. Reusing one across passes serves each once.
+type Lookups struct {
+	Reads  map[string]ReadResult
+	Assets map[string]AssetResult
+}
+
+// NewLookups returns empty lookups.
+func NewLookups() *Lookups {
+	return &Lookups{Reads: map[string]ReadResult{}, Assets: map[string]AssetResult{}}
+}
+
+// Project is a loaded program: every .js file rewritten, in memory.
+type Project struct {
+	Dir    string
+	Stage  string
+	FS     fs.FS
+	Schema json.RawMessage
+}
+
+// Engine runs programs against a set of providers.
+type Engine struct {
+	Rewriter  *rewrite.Rewriter
+	Providers *provider.Registry
+	// Env is lent to providers that serve reads.
+	Env provider.Env
+}
+
+// Load reads and rewrites every .js file under dir, skipping hidden
+// directories, out and node_modules.
+func (e *Engine) Load(ctx context.Context, dir, stage string) (*Project, error) {
+	if _, err := os.Stat(filepath.Join(dir, EntryFile)); err != nil {
+		return nil, fmt.Errorf("no %s in %s: run steier init", EntryFile, dir)
+	}
+	schema, err := json.Marshal(e.Providers.Schemas())
+	if err != nil {
+		return nil, err
+	}
+	m := fstest.MapFS{}
+	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if path != dir && (strings.HasPrefix(d.Name(), ".") || d.Name() == "out" || d.Name() == "node_modules") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), ".js") {
+			return nil
+		}
+		rel, _ := filepath.Rel(dir, path)
+		rel = filepath.ToSlash(rel)
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		code, _, err := e.Rewriter.Rewrite(ctx, string(b), rel)
+		if err != nil {
+			return err
+		}
+		m[rel] = &fstest.MapFile{Data: []byte(code)}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	m["__entry.js"] = &fstest.MapFile{Data: []byte(`import * as ns from "./` + EntryFile + `"; __steierOutputs(ns);`)}
+	return &Project{Dir: dir, Stage: stage, FS: m, Schema: schema}, nil
+}
+
+func assetHash(dir, rel string) (string, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	st, err := root.Stat(rel)
+	if err != nil {
+		return "", err
+	}
+	if st.IsDir() {
+		return "", fmt.Errorf("asset %s is a directory", rel)
+	}
+	b, err := root.ReadFile(rel)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func (e *Engine) runPass(ctx context.Context, proj *Project, assume map[string]bool, state json.RawMessage, lk *Lookups) Pass {
+	var p Pass
+	if state == nil {
+		state = json.RawMessage("{}")
+	}
+	aj, _ := json.Marshal(assume)
+	rj, _ := json.Marshal(lk.Reads)
+	asj, _ := json.Marshal(lk.Assets)
+	stage, _ := json.Marshal(proj.Stage)
+	install := sandbox.InstallerFunc(func(h sandbox.Host) error {
+		vm := h.VM()
+		g := vm.Global()
+		stop := func(s string) {
+			var st Stop
+			_ = json.Unmarshal([]byte(s), &st)
+			if st.Kind == "" {
+				st.Kind = StopError
+			}
+			p.Stop = &st
+			// A panic poisons the sandbox, so no try/catch in the program
+			// can swallow the cut.
+			panic(errStop)
+		}
+		natives := map[string]func(string){
+			"__emit": func(s string) {
+				var d Decl
+				_ = json.Unmarshal([]byte(s), &d)
+				p.Decls = append(p.Decls, d)
+			},
+			"__outputs": func(s string) { p.Outputs = json.RawMessage(s) },
+			"__cut":     stop,
+			"__fail":    stop,
+		}
+		for name, f := range natives {
+			err := g.Set(ctx, name, vm.FuncOf(name, func(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+				f(args[0].String())
+				return nil, nil
+			}))
+			if err != nil {
+				return err
+			}
+		}
+		for name, v := range map[string]string{"__ASSUME": string(aj), "__STATE": string(state), "__SCHEMA": string(proj.Schema), "__READS": string(rj), "__ASSETS": string(asj), "__STAGE": string(stage)} {
+			if err := g.Set(ctx, name, v); err != nil {
+				return err
+			}
+		}
+		s, err := vm.ParseScript(ctx, "steier:prelude", prelude)
+		if err != nil {
+			return err
+		}
+		_, err = s.Evaluate(ctx)
+		return err
+	})
+	sb, err := sandbox.New(sandbox.Config{Source: source.FS(proj.FS), Globals: []sandbox.Installer{install}, CallTimeout: 10 * time.Second, Log: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		p.Err = err
+		return p
+	}
+	err = sb.Load(ctx, "__entry.js")
+	_ = sb.Close()
+	if err != nil && p.Stop == nil {
+		p.Err = err
+	}
+	return p
+}
+
+// Pass runs the program, serving the reads and assets it asks for until it
+// gets past them.
+func (e *Engine) Pass(ctx context.Context, proj *Project, assume map[string]bool, state json.RawMessage, lk *Lookups) Pass {
+	for {
+		p := e.runPass(ctx, proj, assume, state, lk)
+		switch {
+		case p.Stop != nil && p.Stop.Kind == StopRead:
+			r := p.Stop.Read
+			lk.Reads[r.Key] = e.read(ctx, *r)
+		case p.Stop != nil && p.Stop.Kind == StopAsset:
+			var res AssetResult
+			hash, err := assetHash(proj.Dir, p.Stop.Path)
+			if err != nil {
+				res.Error = &Failure{"E_ASSET_MISSING", err.Error()}
+			}
+			res.Hash = hash
+			lk.Assets[p.Stop.Path] = res
+		default:
+			return p
+		}
+	}
+}
+
+func (e *Engine) read(ctx context.Context, r ReadReq) ReadResult {
+	p, ok := e.Providers.Lookup(r.Provider)
+	if !ok {
+		return ReadResult{Error: &Failure{"E_UNKNOWN_PROVIDER", "no provider " + r.Provider}}
+	}
+	val, err := p.Read(ctx, provider.ReadRequest{Env: e.Env, Type: r.Type, Config: r.Config, Args: r.Args})
+	if err != nil {
+		return ReadResult{Error: &Failure{"E_READ", err.Error()}}
+	}
+	return ReadResult{Value: val}
+}
+
+// Plan is a pass and, when it ended at a boolean cut, a preview of each
+// answer. Previews nest up to two decisions deep.
+type Plan struct {
+	Assume   map[string]bool
+	Pass     Pass
+	Previews []*Plan
+}
+
+// Plan runs the program against state and previews its decisions.
+func (e *Engine) Plan(ctx context.Context, proj *Project, state json.RawMessage, lk *Lookups, assume map[string]bool) *Plan {
+	if assume == nil {
+		assume = map[string]bool{}
+	}
+	pl := &Plan{Assume: assume, Pass: e.Pass(ctx, proj, assume, state, lk)}
+	st := pl.Pass.Stop
+	if st != nil && st.Kind == StopBoolean && len(assume) < 2 {
+		for _, ans := range []bool{true, false} {
+			next := map[string]bool{}
+			for k, v := range assume {
+				next[k] = v
+			}
+			next[st.Key] = ans
+			pl.Previews = append(pl.Previews, e.Plan(ctx, proj, state, lk, next))
+		}
+	}
+	return pl
+}
