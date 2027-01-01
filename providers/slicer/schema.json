@@ -1,0 +1,38 @@
+{
+  "config": { "group": { "type": "string" } },
+  "types": {
+    "vm.VM": {
+      "props": {
+        "group": { "type": "string", "replace": true },
+        "cpus": { "type": "number", "replace": true },
+        "ramGb": { "type": "number", "replace": true },
+        "tags": { "type": "list", "replace": true },
+        "userdata": { "type": "string", "replace": true }
+      },
+      "outputs": { "hostname": { "type": "string" }, "ip": { "type": "string" }, "group": { "type": "string" } }
+    },
+    "vm.Exec": {
+      "props": {
+        "vm": { "type": "string" }, "run": { "type": "string", "secretOk": true }, "uid": { "type": "number" },
+        "cwd": { "type": "string" }, "env": { "type": "map", "secretOk": true }, "triggers": { "type": "list" },
+        "allowFailure": { "type": "boolean" }, "destroy": { "type": "string" }
+      },
+      "outputs": { "exitCode": { "type": "number" }, "stdout": { "type": "string" } }
+    },
+    "vm.File": {
+      "props": {
+        "vm": { "type": "string", "replace": true }, "path": { "type": "string", "replace": true },
+        "content": { "type": "string", "secretOk": true }, "source": { "type": "object" },
+        "mode": { "type": "string" }, "uid": { "type": "number" }
+      },
+      "outputs": { "path": { "type": "string", "echo": "path" }, "sha256": { "type": "string" } }
+    },
+    "vm.Download": {
+      "props": { "vm": { "type": "string" }, "path": { "type": "string" }, "dest": { "type": "string" }, "triggers": { "type": "list" } },
+      "outputs": { "dest": { "type": "string", "echo": "dest" }, "sha256": { "type": "string" }, "bytes": { "type": "number" } }
+    }
+  },
+  "reads": {
+    "groups.getGroup": { "args": { "name": { "type": "string" } } }
+  }
+}
