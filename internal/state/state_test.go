@@ -3,6 +3,7 @@
 package state
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -52,40 +53,91 @@ func TestInitAndStages(t *testing.T) {
 		t.Fatalf("Open = %+v, %v", w2, err)
 	}
 
+	ctx := context.Background()
 	prod, _ := w2.Stage("prod")
-	s, _ := prod.Load()
-	if err := s.Record("a", &Row{Type: "t"}, "providers/x"); err != nil {
+	s, _ := prod.Load(ctx)
+	if err := s.Record(ctx, "a", &Row{Type: "t"}, "providers/x"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w2.RemoveStage("prod", false); err == nil {
+	if _, err := w2.RemoveStage(ctx, "prod", false); err == nil {
 		t.Error("RemoveStage removed a stage holding resources without --force")
 	}
-	if n, err := w2.RemoveStage("prod", true); err != nil || n != 1 {
+	if n, err := w2.RemoveStage(ctx, "prod", true); err != nil || n != 1 {
 		t.Errorf("RemoveStage(force) = %d, %v", n, err)
 	}
-	if _, err := os.Stat(prod.StateFile()); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(w.Dir, ".steier", "stages", "prod")); !errors.Is(err, os.ErrNotExist) {
 		t.Error("RemoveStage left the stage's state behind")
 	}
 }
 
 func TestGenerations(t *testing.T) {
 	w := initProject(t)
+	ctx := context.Background()
 	st, _ := w.Stage("dev")
-	s, _ := st.Load()
-	_ = s.Record("vm", &Row{}, "providers/x")
-	_ = s.Record("file", &Row{Deps: []string{"vm"}}, "providers/x")
-	_ = s.Record("vm", &Row{}, "providers/x")
+	s, _ := st.Load(ctx)
+	_ = s.Record(ctx, "vm", &Row{}, "providers/x")
+	_ = s.Record(ctx, "file", &Row{Deps: []string{"vm"}}, "providers/x")
+	_ = s.Record(ctx, "vm", &Row{}, "providers/x")
 	if s.Get("vm").Gen != 1 || s.Get("file").DepGens["vm"] != 1 {
 		t.Errorf("an update changed the generation: vm %+v file %+v", s.Get("vm"), s.Get("file"))
 	}
-	_ = s.Drop("vm")
-	_ = s.Record("vm", &Row{}, "providers/x")
+	_ = s.Drop(ctx, "vm")
+	_ = s.Record(ctx, "vm", &Row{}, "providers/x")
 	if s.Get("vm").Gen == s.Get("file").DepGens["vm"] {
 		t.Error("a recreated row kept its generation")
 	}
-	again, _ := st.Load()
+	again, _ := st.Load(ctx)
 	if again.Get("vm").Gen != s.Get("vm").Gen || again.LastGen != 3 || again.ProviderDirs()[""] != "providers/x" {
 		t.Errorf("state did not survive a reload: %+v", again)
+	}
+}
+
+func TestFileStore(t *testing.T) {
+	ctx := context.Background()
+	f := fileStore{filepath.Join(t.TempDir(), "state.json")}
+	if b, v, err := f.Read(ctx); b != nil || v != "" || err != nil {
+		t.Fatalf("an empty store read %q, %q, %v", b, v, err)
+	}
+	if _, err := f.Write(ctx, []byte("a"), "nonsense"); !errors.Is(err, ErrConflict) {
+		t.Errorf("a write over nothing with a version = %v", err)
+	}
+	v1, err := f.Write(ctx, []byte("a"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write(ctx, []byte("b"), ""); !errors.Is(err, ErrConflict) || provider.Code(err) != "E_STATE_CONFLICT" {
+		t.Errorf("a create over existing state = %v", err)
+	}
+	v2, err := f.Write(ctx, []byte("b"), v1)
+	if err != nil || v2 == v1 {
+		t.Fatalf("write = %q, %v", v2, err)
+	}
+	if b, v, _ := f.Read(ctx); string(b) != "b" || v != v2 {
+		t.Errorf("read %q, %q, want b, %q", b, v, v2)
+	}
+}
+
+func TestConflict(t *testing.T) {
+	ctx := context.Background()
+	store := fileStore{filepath.Join(t.TempDir(), "state.json")}
+	first, err := loadState(ctx, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, _ := loadState(ctx, store)
+	if err := first.Record(ctx, "a", &Row{}, "providers/x"); err != nil {
+		t.Fatal(err)
+	}
+	err = second.Record(ctx, "b", &Row{}, "providers/x")
+	if !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "another run wrote this stage's state") {
+		t.Fatalf("the second writer = %v", err)
+	}
+	again, _ := loadState(ctx, store)
+	if again.Get("a") == nil || again.Get("b") != nil {
+		t.Errorf("the conflicting write reached the store: %v", again.Keys())
+	}
+	if err := again.Drop(ctx, "a"); err != nil {
+		t.Errorf("a State that read the latest version could not write: %v", err)
 	}
 }
 

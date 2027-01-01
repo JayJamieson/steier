@@ -41,7 +41,7 @@ func (c *cli) open(ctx context.Context) (*session, error) {
 	if err != nil {
 		return nil, err
 	}
-	st, err := stage.Load()
+	st, err := stage.Load(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -156,7 +156,7 @@ func cmdStage(ctx context.Context, c *cli, args []string) int {
 		}
 		report(c, map[string]any{"created": args[1]}, "created stage %s\n", args[1])
 	case args[0] == "rm" && len(args) == 2:
-		n, err := ws.RemoveStage(args[1], c.force)
+		n, err := ws.RemoveStage(ctx, args[1], c.force)
 		if err != nil {
 			return c.errorf("%v", err)
 		}
@@ -412,7 +412,7 @@ func cmdStatus(ctx context.Context, c *cli, args []string) int {
 	if err != nil {
 		return c.errorf("%v", err)
 	}
-	st, err := stage.Load()
+	st, err := stage.Load(ctx)
 	if err != nil {
 		return c.errorf("%v", err)
 	}

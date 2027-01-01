@@ -4,6 +4,7 @@ package state
 
 import (
 	"bytes"
+	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -142,7 +143,7 @@ func (w *Workspace) AddStage(name string) error {
 // RemoveStage removes a stage from steier.json and deletes its local state
 // and secrets. It refuses a stage whose state holds resources unless force
 // is set, and then forgets them without deleting anything live.
-func (w *Workspace) RemoveStage(name string, force bool) (forgotten int, err error) {
+func (w *Workspace) RemoveStage(ctx context.Context, name string, force bool) (forgotten int, err error) {
 	st, err := w.Stage(name)
 	if err != nil {
 		return 0, err
@@ -152,7 +153,7 @@ func (w *Workspace) RemoveStage(name string, force bool) (forgotten int, err err
 		return 0, err
 	}
 	defer lock.Close()
-	s, err := st.Load()
+	s, err := st.Load(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -174,7 +175,6 @@ type Stage struct {
 }
 
 // Load reads the stage's state.
-func (s *Stage) Load() (*State, error) { return loadState(filepath.Join(s.dir, "state.json")) }
-
-// StateFile is the path of the stage's state file.
-func (s *Stage) StateFile() string { return filepath.Join(s.dir, "state.json") }
+func (s *Stage) Load(ctx context.Context) (*State, error) {
+	return loadState(ctx, fileStore{filepath.Join(s.dir, "state.json")})
+}
