@@ -104,6 +104,7 @@ func currentVersion() string {
 }
 
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	args = commandFirst(args)
 	if len(args) == 0 {
 		usage(stderr)
 		return 2
@@ -153,6 +154,25 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 // parseFlags registers the command's own flags and parses flags that may
 // appear before, between or after positional arguments, as in
 // `steier stage rm prod --force`.
+// commandFirst moves flags given before the command, such as
+// steier --dir web plan, to after it.
+func commandFirst(args []string) []string {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "-dir" || a == "--dir" || a == "-stage" || a == "--stage":
+			i++
+		case strings.HasPrefix(a, "-") && a != "-h" && a != "-help" && a != "--help" && a != "-version" && a != "--version":
+		default:
+			if i == 0 {
+				return args
+			}
+			return append(append([]string{a}, args[:i]...), args[i+1:]...)
+		}
+	}
+	return args
+}
+
 func parseFlags(fs *flag.FlagSet, name string, args []string, c *cli) ([]string, error) {
 	switch name {
 	case "plan":

@@ -275,6 +275,13 @@ func TestCommandLine(t *testing.T) {
 	e.want(2, []string{"frobnicate"}, "unknown command")
 	e.want(1, []string{"plan"}, "not a steier project", "steier init")
 	e.want(0, []string{"reference"}, "steier.provider")
+
+	// Flags may come before the command.
+	e.want(0, []string{"init"}, "initialized project")
+	out, err := exec.Command(e.bin, "--dir", e.dir, "--stage", "prod", "status").CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "steier stage new prod") {
+		t.Fatalf("steier --dir <project> --stage prod status = %v:\n%s", err, out)
+	}
 }
 
 func TestExamples(t *testing.T) {
