@@ -11,6 +11,7 @@
   const PROVIDERS = JSON.parse(__SCHEMA);
   const READS = JSON.parse(__READS);
   const ASSETS = JSON.parse(__ASSETS);
+  const PROVIDER_NAMES = JSON.parse(__PROVIDER_NAMES);
   const typeSchema = (full) => {
     const [provider, ...rest] = full.split(".");
     return PROVIDERS[provider]?.types?.[rest.join(".")];
@@ -355,14 +356,18 @@
             const full = `${name}.${svc}.${typeName}`;
             if (typeSchema(full)) return (id, props, options) => declare(inst, full, id, props, options);
             if (readSchema(full)) return (args) => {
-              if (hasLabel(args) || hasLabel(inst.config)) return make({ kind: "pending", ref: `read:${full}`, type: { type: "object" } });
-              const rk = nativeStringify([full, inst.config, args ?? {}]);
+              // Secret handles in the config or args pass to the provider,
+              // which resolves them. Only a pending value defers the read.
+              const sconfig = ser(inst.config, new Set());
+              const sargs = ser(args ?? {}, new Set());
+              if (nativeStringify([sconfig, sargs]).includes('"$pending"')) return make({ kind: "pending", ref: `read:${full}`, type: { type: "object" } });
+              const rk = nativeStringify([full, sconfig, sargs]);
               if (Object.hasOwn(READS, rk)) {
                 const r = READS[rk];
                 if (r.error) fail(r.error.code, r.error.message);
                 return r.value;
               }
-              __cut(nativeStringify({ kind: "read", at: where(), read: { type: full, provider: name, config: inst.config, args: args ?? {}, key: rk } }));
+              __cut(nativeStringify({ kind: "read", at: where(), read: { type: full, provider: name, config: sconfig, args: sargs, key: rk } }));
             };
             fail("E_UNKNOWN_TYPE", `${name} has no ${svc}.${typeName}`);
           },
@@ -381,8 +386,14 @@
     __cut(nativeStringify({ kind: "asset", at: where(), path }));
   }
 
+  __d.provider = (file, path, config) => {
+    const name = PROVIDER_NAMES[`${file}\0${path}`];
+    if (name === undefined) fail("E_UNKNOWN_PROVIDER", `no provider folder was loaded for ${path}`);
+    return provider(name, config);
+  };
+
   globalThis.steier = Object.freeze({
-    provider,
+    provider() { fail("E_PROGRAM", "call steier.provider directly, with a string literal path such as \"./providers/slicer\""); },
     stage: JSON.parse(__STAGE),
     secret: (name) => make({ kind: "secret", ref: `secret:${name}` }),
     asset,

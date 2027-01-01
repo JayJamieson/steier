@@ -1,5 +1,10 @@
 {
-  "config": { "group": { "type": "string" } },
+  "name": "slicer",
+  "config": {
+    "url": { "type": "string" },
+    "token": { "type": "string", "secret": true },
+    "group": { "type": "string" }
+  },
   "types": {
     "vm.VM": {
       "props": {

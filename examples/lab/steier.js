@@ -2,11 +2,16 @@
 
 // Two VMs: nginx serves a page from the web VM, the client fetches it, and
 // the result is copied back to out/probe.html. A secret reaches a file and an
-// environment variable without entering JavaScript. Set it first:
+// environment variable without entering JavaScript. Set both secrets first:
+//   steier secret set slicer_token < ~/.slicer/token
 //   steier secret set api_token
 const GROUP = "vm"
 
-const slicer = steier.provider("slicer", { group: GROUP })
+const slicer = steier.provider("../../providers/slicer", {
+  url: "/home/jay/vm/slicer.sock", // the Slicer daemon's socket; change it to yours
+  token: steier.secret("slicer_token"), // steier secret set slicer_token < ~/.slicer/token
+  group: GROUP,
+})
 const group = slicer.groups.getGroup({ name: GROUP })
 const size = { cpus: 1, ramGb: Math.min(group.ramGb, 2) }
 

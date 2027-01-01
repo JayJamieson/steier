@@ -32,7 +32,7 @@ func TestInitAndStages(t *testing.T) {
 		t.Errorf(".gitignore = %q", ignore)
 	}
 	entry, _ := os.ReadFile(filepath.Join(w.Dir, "steier.js"))
-	if strings.Contains(string(entry), "SPDX") || !strings.Contains(string(entry), `steier.provider("slicer"`) {
+	if strings.Contains(string(entry), "SPDX") || !strings.Contains(string(entry), `steier.provider("`) {
 		t.Errorf("steier.js = %s", entry)
 	}
 	if _, err := Init(w.Dir); err == nil {
@@ -54,7 +54,7 @@ func TestInitAndStages(t *testing.T) {
 
 	prod, _ := w2.Stage("prod")
 	s, _ := prod.Load()
-	if err := s.Record("a", &Row{Type: "t"}); err != nil {
+	if err := s.Record("a", &Row{Type: "t"}, "providers/x"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := w2.RemoveStage("prod", false); err == nil {
@@ -72,19 +72,19 @@ func TestGenerations(t *testing.T) {
 	w := initProject(t)
 	st, _ := w.Stage("dev")
 	s, _ := st.Load()
-	_ = s.Record("vm", &Row{})
-	_ = s.Record("file", &Row{Deps: []string{"vm"}})
-	_ = s.Record("vm", &Row{})
+	_ = s.Record("vm", &Row{}, "providers/x")
+	_ = s.Record("file", &Row{Deps: []string{"vm"}}, "providers/x")
+	_ = s.Record("vm", &Row{}, "providers/x")
 	if s.Get("vm").Gen != 1 || s.Get("file").DepGens["vm"] != 1 {
 		t.Errorf("an update changed the generation: vm %+v file %+v", s.Get("vm"), s.Get("file"))
 	}
 	_ = s.Drop("vm")
-	_ = s.Record("vm", &Row{})
+	_ = s.Record("vm", &Row{}, "providers/x")
 	if s.Get("vm").Gen == s.Get("file").DepGens["vm"] {
 		t.Error("a recreated row kept its generation")
 	}
 	again, _ := st.Load()
-	if again.Get("vm").Gen != s.Get("vm").Gen || again.LastGen != 3 {
+	if again.Get("vm").Gen != s.Get("vm").Gen || again.LastGen != 3 || again.ProviderDirs()[""] != "providers/x" {
 		t.Errorf("state did not survive a reload: %+v", again)
 	}
 }
@@ -146,15 +146,5 @@ func TestSecrets(t *testing.T) {
 	}
 	if got := r.Redact("a from-store b from-env c"); got != "a *** b *** c" {
 		t.Errorf("Redact = %q", got)
-	}
-}
-
-func TestHelloExampleIsTheInitTemplate(t *testing.T) {
-	hello, err := os.ReadFile("../../examples/hello/steier.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(hello) != string(template) {
-		t.Error("examples/hello/steier.js and the init template differ; keep them the same")
 	}
 }

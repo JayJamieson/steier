@@ -18,6 +18,7 @@ import (
 )
 
 var schema = provider.Schema{
+	Name: "fake",
 	Types: map[string]provider.Type{
 		"s3.Bucket": {
 			Props: provider.Fields{

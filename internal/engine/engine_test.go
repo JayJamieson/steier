@@ -15,6 +15,10 @@ import (
 	"github.com/JayJamieson/steier/internal/rewrite"
 )
 
+// openFake opens the in-memory Go provider for any folder, which is how these
+// tests prove the engine needs nothing but the provider interface.
+func openFake(dir string) (provider.Provider, error) { return fakeprovider.New(), nil }
+
 func planDir(t *testing.T, files map[string]string, stage string) *Plan {
 	t.Helper()
 	ctx := context.Background()
@@ -31,9 +35,7 @@ func planDir(t *testing.T, files map[string]string, stage string) *Plan {
 		t.Fatal(err)
 	}
 	defer rw.Close()
-	reg := provider.NewRegistry()
-	reg.Register("fake", fakeprovider.New())
-	e := &Engine{Rewriter: rw, Providers: reg}
+	e := &Engine{Rewriter: rw, Open: openFake}
 	proj, err := e.Load(ctx, dir, stage)
 	if err != nil {
 		t.Fatal(err)
@@ -44,7 +46,7 @@ func planDir(t *testing.T, files map[string]string, stage string) *Plan {
 func TestStageAndAssets(t *testing.T) {
 	leakcheck.Check(t)
 	pl := planDir(t, map[string]string{
-		"steier.js": `const fake = steier.provider("fake")
+		"steier.js": `const fake = steier.provider("./fake")
 const a = steier.asset("files/a.txt")
 fake.dns.Record("r", { name: steier.stage, value: a.hash })
 `,
@@ -62,10 +64,9 @@ fake.dns.Record("r", { name: steier.stage, value: a.hash })
 func TestRuleBreaksStopThePass(t *testing.T) {
 	leakcheck.Check(t)
 	for src, code := range map[string]string{
-		`steier.asset("missing.txt")`:                        "E_ASSET_MISSING",
-		`steier.provider("nope")`:                            "E_UNKNOWN_PROVIDER",
-		`steier.provider("fake").s3.Bucket("b", { nme: 1 })`: "E_UNKNOWN_PROP",
-		`steier.provider("fake").s3.Nope("b", {})`:           "E_UNKNOWN_TYPE",
+		`steier.asset("missing.txt")`:                          "E_ASSET_MISSING",
+		`steier.provider("./fake").s3.Bucket("b", { nme: 1 })`: "E_UNKNOWN_PROP",
+		`steier.provider("./fake").s3.Nope("b", {})`:           "E_UNKNOWN_TYPE",
 	} {
 		pl := planDir(t, map[string]string{"steier.js": src}, "dev")
 		if st := pl.Pass.Stop; st == nil || st.Code != code {
@@ -75,7 +76,7 @@ func TestRuleBreaksStopThePass(t *testing.T) {
 }
 
 func TestLoadNeedsAnEntryFile(t *testing.T) {
-	e := &Engine{Providers: provider.NewRegistry()}
+	e := &Engine{Open: openFake}
 	if _, err := e.Load(context.Background(), t.TempDir(), "dev"); err == nil || !strings.Contains(err.Error(), "steier init") {
 		t.Errorf("Load of an empty dir = %v", err)
 	}
@@ -85,7 +86,7 @@ func TestPassWithoutAssumptionsAnswersNothing(t *testing.T) {
 	leakcheck.Check(t)
 	ctx := context.Background()
 	dir := t.TempDir()
-	src := `const fake = steier.provider("fake")
+	src := `const fake = steier.provider("./fake")
 const b = fake.s3.Bucket("b", {})
 if (b.region === "x") fake.dns.Record("r", { name: "r", value: "1" })
 `
@@ -97,9 +98,7 @@ if (b.region === "x") fake.dns.Record("r", { name: "r", value: "1" })
 		t.Fatal(err)
 	}
 	defer rw.Close()
-	reg := provider.NewRegistry()
-	reg.Register("fake", fakeprovider.New())
-	e := &Engine{Rewriter: rw, Providers: reg}
+	e := &Engine{Rewriter: rw, Open: openFake}
 	proj, err := e.Load(ctx, dir, "dev")
 	if err != nil {
 		t.Fatal(err)
@@ -107,5 +106,51 @@ if (b.region === "x") fake.dns.Record("r", { name: "r", value: "1" })
 	p := e.Pass(ctx, proj, nil, nil, NewLookups())
 	if p.Err != nil || p.Stop == nil || p.Stop.Kind != StopBoolean {
 		t.Errorf("a pass with nil assumptions = %+v, want a boolean cut", p)
+	}
+}
+
+func TestProviderFolders(t *testing.T) {
+	leakcheck.Check(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(dir, "lib"), 0o755)
+	_ = os.WriteFile(filepath.Join(dir, "steier.js"), []byte(`import "./lib/a.js"
+steier.provider("./p").dns.Record("top", { name: "t", value: "1" })
+`), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "lib", "a.js"), []byte(`steier.provider("../p").dns.Record("lib", { name: "l", value: "1" })
+`), 0o644)
+	rw, err := rewrite.New(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rw.Close()
+	var opened []string
+	e := &Engine{Rewriter: rw, Open: func(d string) (provider.Provider, error) {
+		opened = append(opened, d)
+		return fakeprovider.New(), nil
+	}}
+	proj, err := e.Load(ctx, dir, "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(opened) != 1 || opened[0] != filepath.Join(dir, "p") {
+		t.Errorf("opened %v, want the one folder both files name", opened)
+	}
+	p := e.Plan(ctx, proj, nil, NewLookups(), nil).Pass
+	if !p.Complete() || len(p.Decls) != 2 {
+		t.Errorf("pass = %+v", p)
+	}
+
+	_ = os.WriteFile(filepath.Join(dir, "steier.js"), []byte(`const f = steier.provider; f("./p")`), 0o644)
+	_ = os.Remove(filepath.Join(dir, "lib", "a.js"))
+	proj, _ = e.Load(ctx, dir, "dev")
+	if st := e.Plan(ctx, proj, nil, NewLookups(), nil).Pass.Stop; st == nil || st.Code != "E_PROGRAM" {
+		t.Errorf("an indirect steier.provider call = %+v", st)
+	}
+
+	e.Open = func(d string) (provider.Provider, error) { return nil, os.ErrNotExist }
+	_ = os.WriteFile(filepath.Join(dir, "steier.js"), []byte(`steier.provider("./missing")`), 0o644)
+	if _, err := e.Load(ctx, dir, "dev"); err == nil || !strings.Contains(err.Error(), "steier.js:1:1: provider ./missing") {
+		t.Errorf("a missing provider folder = %v", err)
 	}
 }

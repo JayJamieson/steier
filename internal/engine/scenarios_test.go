@@ -12,9 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/JayJamieson/steier/internal/fakeprovider"
 	"github.com/JayJamieson/steier/internal/leakcheck"
-	"github.com/JayJamieson/steier/internal/provider"
 	"github.com/JayJamieson/steier/internal/rewrite"
 )
 
@@ -33,9 +31,7 @@ func TestScenarios(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { rw.Close() })
-	reg := provider.NewRegistry()
-	reg.Register("fake", fakeprovider.New())
-	e := &Engine{Rewriter: rw, Providers: reg}
+	e := &Engine{Rewriter: rw, Open: openFake}
 
 	dirs, _ := filepath.Glob(filepath.Join(scenarioDir, "*"))
 	sort.Strings(dirs)

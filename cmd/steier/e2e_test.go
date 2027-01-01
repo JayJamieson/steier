@@ -11,11 +11,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/JayJamieson/steier/internal/slicertest"
 	"github.com/JayJamieson/steier/internal/state"
 )
 
-// e2e drives the built steier binary in a project directory, with the Slicer
-// fake as the backend.
+const slicerToken = "e2e-slicer-token"
+
+// e2e drives the built steier binary in a project directory, with the real
+// Slicer provider folder talking to a fake daemon on a unix socket.
 type e2e struct {
 	t        *testing.T
 	bin      string
@@ -44,7 +47,7 @@ func buildSteier(t *testing.T) string {
 func (e *e2e) run(stdin string, args ...string) result {
 	e.t.Helper()
 	cmd := exec.Command(e.bin, append(args, "--dir", e.dir)...)
-	cmd.Env = append(os.Environ(), "SLICER_URL=fake", "STEIER_JOURNAL_DIR="+e.journals)
+	cmd.Env = append(os.Environ(), "STEIER_JOURNAL_DIR="+e.journals)
 	cmd.Env = append(cmd.Env, e.env...)
 	cmd.Stdin = strings.NewReader(stdin)
 	var out, errb bytes.Buffer
@@ -99,6 +102,14 @@ func fixture(t *testing.T, name string) string {
 	return string(b)
 }
 
+// copySlicer puts the Slicer provider folder in the project at dest.
+func copySlicer(t *testing.T, dest string) {
+	t.Helper()
+	if err := os.CopyFS(dest, os.DirFS(filepath.Join("..", "..", "providers", "slicer"))); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (e *e2e) rows() map[string]json.RawMessage {
 	var st struct {
 		Rows map[string]json.RawMessage `json:"rows"`
@@ -107,31 +118,26 @@ func (e *e2e) rows() map[string]json.RawMessage {
 	return st.Rows
 }
 
-// fakeVMs reads the Slicer fake's VMs, which stand in for the live world.
-func (e *e2e) fakeVMs() map[string]struct {
-	Files map[string]string `json:"files"`
-} {
-	var f struct {
-		VMs map[string]struct {
-			Files map[string]string `json:"files"`
-		} `json:"vms"`
-	}
-	_ = json.Unmarshal([]byte(e.read(".steier/slicer-fake.json")), &f)
-	return f.VMs
-}
-
 func TestEndToEnd(t *testing.T) {
+	fake := slicertest.Start(t, slicerToken)
 	e := &e2e{t: t, bin: buildSteier(t), dir: filepath.Join(t.TempDir(), "web"), journals: t.TempDir()}
 
 	e.want(0, []string{"init"}, "initialized project web", "stage dev")
 	if !strings.Contains(e.read(".gitignore"), ".steier/") || !strings.Contains(e.read("steier.json"), `"name": "web"`) {
 		t.Fatal("init did not write .gitignore and steier.json")
 	}
-	e.want(0, []string{"plan"}, "+   slicer.vm.VM:hello", "2 change(s)")
+	e.want(0, []string{"plan"}, "0 change(s)")
 	e.want(1, []string{"init"}, "already a steier project")
 
-	program := fixture(t, "steier.js")
+	copySlicer(t, filepath.Join(e.dir, "providers", "slicer"))
+	if r := e.run(slicerToken+"\n", "secret", "set", "slicer_token"); r.code != 0 {
+		t.Fatalf("secret set slicer_token: %+v", r)
+	}
+	program := strings.ReplaceAll(fixture(t, "steier.js"), "__SOCKET__", fake.Socket)
 	e.write("steier.js", program)
+	e.want(0, []string{"schema"}, "slicer  (providers/slicer)", "type  slicer.vm.VM", "read  slicer.groups.getGroup")
+	e.want(0, []string{"schema", "slicer.vm.File"}, `"secretOk": true`)
+	e.want(1, []string{"schema", "nope"}, "names no provider nope")
 	e.write("files/index.html", fixture(t, "files/index.html"))
 
 	r := e.want(0, []string{"apply", "--yes"}, "converged", "+   slicer.vm.VM:web  done", "+   slicer.vm.Download:copy  done")
@@ -155,12 +161,10 @@ func TestEndToEnd(t *testing.T) {
 	}
 
 	e.want(0, []string{"refresh", "--check"}, "clean")
-	fake := e.read(".steier/slicer-fake.json")
-	tampered := strings.Replace(fake, `"/etc/web.env": "IP=`, `"/etc/web.env": "tampered IP=`, 1)
-	if tampered == fake {
-		t.Fatalf("the fake holds no /etc/web.env:\n%s", fake)
+	if fake.VMs()["vm-1"].Files["/etc/web.env"] != "IP=192.168.137.2\n" {
+		t.Fatalf("the daemon holds %+v", fake.VMs())
 	}
-	e.write(".steier/slicer-fake.json", tampered)
+	fake.SetFile("vm-1", "/etc/web.env", "tampered")
 	e.want(2, []string{"refresh", "--check"}, "~   slicer.vm.File:env  drift")
 	e.want(0, []string{"refresh", "--write"}, "recorded in the state")
 	e.want(0, []string{"status"}, "drifted", "steier apply repairs the 1 drifted")
@@ -174,6 +178,10 @@ func TestEndToEnd(t *testing.T) {
 	e.write("steier.js", program)
 	e.want(1, []string{"apply", "--plan", planFile}, "E_PLAN_STALE")
 	e.write("steier.js", program+fixture(t, "cut.js"))
+	driver := e.read("providers/slicer/driver.js")
+	e.write("providers/slicer/driver.js", driver+"\n// edited\n")
+	e.want(1, []string{"apply", "--plan", planFile}, "E_PLAN_STALE")
+	e.write("providers/slicer/driver.js", driver)
 	e.want(3, []string{"apply", "--plan", planFile}, "+   slicer.vm.VM:other  done", "incomplete: create slicer.vm.File:octet was not in the approved plan", "+   slicer.vm.File:octet")
 	e.want(0, []string{"plan", "--out", planFile}, "+   slicer.vm.File:octet", "1 change(s)")
 	e.want(0, []string{"apply", "--plan", planFile}, "+   slicer.vm.File:octet  done", "converged")
@@ -186,7 +194,7 @@ func TestEndToEnd(t *testing.T) {
 	e.write("steier.js", program+fixture(t, "cut.js")+fixture(t, "secret.js"))
 	e.want(0, []string{"apply"}, "+   slicer.vm.File:token  done", `"echoed":"TOKEN=***\n"`)
 	found := false
-	for _, vm := range e.fakeVMs() {
+	for _, vm := range fake.VMs() {
 		found = found || vm.Files["/etc/token"] == "TOKEN="+secret+"\n"
 	}
 	if !found {
@@ -202,8 +210,10 @@ func TestEndToEnd(t *testing.T) {
 		places[filepath.Base(j)] = string(b)
 	}
 	for where, text := range places {
-		if strings.Contains(text, secret) {
-			t.Errorf("the secret's value is in %s", where)
+		for _, v := range []string{secret, slicerToken} {
+			if strings.Contains(text, v) {
+				t.Errorf("the value of a secret is in %s", where)
+			}
 		}
 	}
 
@@ -245,7 +255,7 @@ func TestEndToEnd(t *testing.T) {
 	if n := len(e.rows()); n != 0 {
 		t.Errorf("state holds %d rows after destroy", n)
 	}
-	if n := len(e.fakeVMs()); n != 0 {
+	if n := len(fake.VMs()); n != 0 {
 		t.Errorf("%d VMs live after destroy", n)
 	}
 }
@@ -257,20 +267,26 @@ func TestCommandLine(t *testing.T) {
 	e.want(2, []string{"frobnicate"}, "unknown command")
 	e.want(1, []string{"plan"}, "not a steier project", "steier init")
 	e.want(0, []string{"reference"}, "steier.provider")
-	e.want(0, []string{"schema"}, "slicer", "type  slicer.vm.VM", "read  slicer.groups.getGroup")
-	e.want(0, []string{"schema", "slicer.vm.File"}, `"secretOk": true`)
-	e.want(1, []string{"schema", "nope"}, "no provider nope")
 }
 
 func TestExamples(t *testing.T) {
 	bin := buildSteier(t)
+	fake := slicertest.Start(t, slicerToken)
+	root := t.TempDir()
+	copySlicer(t, filepath.Join(root, "providers", "slicer"))
 	for _, name := range []string{"hello", "lab", "decide"} {
 		t.Run(name, func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), name)
+			dir := filepath.Join(root, "examples", name)
 			if err := os.CopyFS(dir, os.DirFS(filepath.Join("..", "..", "examples", name))); err != nil {
 				t.Fatal(err)
 			}
-			e := &e2e{t: t, bin: bin, dir: dir, journals: t.TempDir(), env: []string{"STEIER_SECRET_API_TOKEN=example-token"}}
+			e := &e2e{t: t, bin: bin, dir: dir, journals: t.TempDir(),
+				env: []string{"STEIER_SECRET_API_TOKEN=example-token", "STEIER_SECRET_SLICER_TOKEN=" + slicerToken}}
+			src := e.read("steier.js")
+			if !strings.Contains(src, exampleSocket) {
+				t.Fatalf("the example does not name %s", exampleSocket)
+			}
+			e.write("steier.js", strings.ReplaceAll(src, exampleSocket, fake.Socket))
 			e.want(0, []string{"plan"}, "+   slicer.vm.VM:")
 			e.want(0, []string{"apply", "--yes"}, "converged")
 			e.want(0, []string{"apply"}, "converged in 1 round(s)")
@@ -278,3 +294,6 @@ func TestExamples(t *testing.T) {
 		})
 	}
 }
+
+// exampleSocket is the daemon socket the examples name.
+const exampleSocket = "/home/jay/vm/slicer.sock"

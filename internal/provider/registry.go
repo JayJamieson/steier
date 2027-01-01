@@ -4,41 +4,49 @@ package provider
 
 import (
 	"fmt"
-	"regexp"
 	"sort"
 )
 
-// Registry holds the providers a steier binary offers, by name.
+// Registry holds the providers one run uses, by name, with the folder each
+// was loaded from.
 type Registry struct {
-	byName map[string]Provider
+	byName map[string]entry
+}
+
+type entry struct {
+	p   Provider
+	dir string
 }
 
 // NewRegistry returns an empty registry.
-func NewRegistry() *Registry { return &Registry{byName: map[string]Provider{}} }
+func NewRegistry() *Registry { return &Registry{byName: map[string]entry{}} }
 
-var validName = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
-
-// Register adds p under name, the first part of every type name it owns. It
-// panics if name is taken or is not a lowercase identifier, since both are
-// mistakes in the program that builds the registry.
-func (r *Registry) Register(name string, p Provider) {
-	if !validName.MatchString(name) {
-		panic(fmt.Sprintf("provider: invalid name %q", name))
+// Register adds p, loaded from dir, under its schema's name. Registering the
+// same name from the same dir again does nothing. Two folders with one name
+// are an error.
+func (r *Registry) Register(p Provider, dir string) error {
+	s := p.Schema()
+	if err := s.Check(); err != nil {
+		return err
 	}
-	if _, dup := r.byName[name]; dup {
-		panic(fmt.Sprintf("provider: %s registered twice", name))
+	if have, ok := r.byName[s.Name]; ok {
+		if have.dir == dir {
+			return nil
+		}
+		return fmt.Errorf("two providers are named %s: %s and %s", s.Name, have.dir, dir)
 	}
-	if err := p.Schema().Check(); err != nil {
-		panic(fmt.Sprintf("provider: %s: %v", name, err))
-	}
-	r.byName[name] = p
+	r.byName[s.Name] = entry{p, dir}
+	return nil
 }
 
 // Lookup returns the provider registered under name.
 func (r *Registry) Lookup(name string) (Provider, bool) {
-	p, ok := r.byName[name]
-	return p, ok
+	e, ok := r.byName[name]
+	return e.p, ok
 }
+
+// Dir returns the folder the named provider was loaded from.
+func (r *Registry) Dir(name string) string { return r.byName[name].dir }
 
 // Names returns the registered names, sorted.
 func (r *Registry) Names() []string {
@@ -53,8 +61,8 @@ func (r *Registry) Names() []string {
 // Schemas returns every provider's schema by name.
 func (r *Registry) Schemas() map[string]Schema {
 	out := make(map[string]Schema, len(r.byName))
-	for n, p := range r.byName {
-		out[n] = p.Schema()
+	for n, e := range r.byName {
+		out[n] = e.p.Schema()
 	}
 	return out
 }

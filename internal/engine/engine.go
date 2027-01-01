@@ -145,39 +145,54 @@ func NewLookups() *Lookups {
 	return &Lookups{Reads: map[string]ReadResult{}, Assets: map[string]AssetResult{}}
 }
 
-// Project is a loaded program: every .js file rewritten, in memory.
+// Project is a loaded program: every .js file rewritten, in memory, and
+// the providers its steier.provider calls name.
 type Project struct {
-	Dir    string
-	Stage  string
-	FS     fs.FS
-	Schema json.RawMessage
+	Dir       string
+	Stage     string
+	FS        fs.FS
+	Providers *provider.Registry
+	Schema    json.RawMessage
+	// Digest hashes every file in the provider folders, so a saved plan
+	// goes stale when a provider changes.
+	Digest string
+	// names maps a call site's file and path to the provider's name.
+	names map[string]string
 }
 
-// Engine runs programs against a set of providers.
+// Opener loads the provider in a folder.
+type Opener func(dir string) (provider.Provider, error)
+
+// Engine runs programs.
 type Engine struct {
-	Rewriter  *rewrite.Rewriter
-	Providers *provider.Registry
+	Rewriter *rewrite.Rewriter
+	Open     Opener
 	// Env is lent to providers that serve reads.
 	Env provider.Env
 }
 
 // Load reads and rewrites every .js file under dir, skipping hidden
-// directories, out and node_modules.
+// directories, out, node_modules and provider folders, and opens each
+// provider folder a steier.provider call names, relative to its file.
 func (e *Engine) Load(ctx context.Context, dir, stage string) (*Project, error) {
 	if _, err := os.Stat(filepath.Join(dir, EntryFile)); err != nil {
 		return nil, fmt.Errorf("no %s in %s: run steier init", EntryFile, dir)
 	}
-	schema, err := json.Marshal(e.Providers.Schemas())
-	if err != nil {
-		return nil, err
-	}
 	m := fstest.MapFS{}
-	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+	type ref struct {
+		file string
+		rewrite.ProviderRef
+	}
+	var refs []ref
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if d.IsDir() {
 			if path != dir && (strings.HasPrefix(d.Name(), ".") || d.Name() == "out" || d.Name() == "node_modules") {
+				return filepath.SkipDir
+			}
+			if _, err := os.Stat(filepath.Join(path, SchemaFile)); err == nil && path != dir {
 				return filepath.SkipDir
 			}
 			return nil
@@ -191,18 +206,66 @@ func (e *Engine) Load(ctx context.Context, dir, stage string) (*Project, error) 
 		if err != nil {
 			return err
 		}
-		code, _, err := e.Rewriter.Rewrite(ctx, string(b), rel)
+		res, err := e.Rewriter.Rewrite(ctx, string(b), rel)
 		if err != nil {
 			return err
 		}
-		m[rel] = &fstest.MapFile{Data: []byte(code)}
+		m[rel] = &fstest.MapFile{Data: []byte(res.Code)}
+		for _, p := range res.Providers {
+			refs = append(refs, ref{rel, p})
+		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	m["__entry.js"] = &fstest.MapFile{Data: []byte(`import * as ns from "./` + EntryFile + `"; __steierOutputs(ns);`)}
-	return &Project{Dir: dir, Stage: stage, FS: m, Schema: schema}, nil
+	proj := &Project{Dir: dir, Stage: stage, FS: m, Providers: provider.NewRegistry(), names: map[string]string{}}
+	opened := map[string]provider.Provider{}
+	for _, r := range refs {
+		pdir := filepath.Join(dir, filepath.Dir(filepath.FromSlash(r.file)), filepath.FromSlash(r.Path))
+		p, ok := opened[pdir]
+		if !ok {
+			if p, err = e.Open(pdir); err != nil {
+				return nil, fmt.Errorf("%s: provider %s: %w", r.At, r.Path, err)
+			}
+			opened[pdir] = p
+		}
+		if err := proj.Providers.Register(p, pdir); err != nil {
+			return nil, fmt.Errorf("%s: %w", r.At, err)
+		}
+		proj.names[r.file+"\x00"+r.Path] = p.Schema().Name
+	}
+	if proj.Schema, err = json.Marshal(proj.Providers.Schemas()); err != nil {
+		return nil, err
+	}
+	proj.Digest = digest(proj.Providers)
+	return proj, nil
+}
+
+// SchemaFile marks a provider folder.
+const SchemaFile = "schema.json"
+
+func digest(reg *provider.Registry) string {
+	h := sha256.New()
+	for _, name := range reg.Names() {
+		root := reg.Dir(name)
+		fmt.Fprintf(h, "provider %s\x00", name)
+		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return nil
+			}
+			rel, _ := filepath.Rel(root, path)
+			fmt.Fprintf(h, "%s\x00%d\x00", filepath.ToSlash(rel), len(b))
+			h.Write(b)
+			return nil
+		})
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func assetHash(dir, rel string) (string, error) {
@@ -238,6 +301,7 @@ func (e *Engine) runPass(ctx context.Context, proj *Project, assume map[string]b
 	rj, _ := json.Marshal(lk.Reads)
 	asj, _ := json.Marshal(lk.Assets)
 	stage, _ := json.Marshal(proj.Stage)
+	names, _ := json.Marshal(proj.names)
 	install := sandbox.InstallerFunc(func(h sandbox.Host) error {
 		vm := h.VM()
 		g := vm.Global()
@@ -271,7 +335,7 @@ func (e *Engine) runPass(ctx context.Context, proj *Project, assume map[string]b
 				return err
 			}
 		}
-		for name, v := range map[string]string{"__ASSUME": string(aj), "__STATE": string(state), "__SCHEMA": string(proj.Schema), "__READS": string(rj), "__ASSETS": string(asj), "__STAGE": string(stage)} {
+		for name, v := range map[string]string{"__ASSUME": string(aj), "__STATE": string(state), "__SCHEMA": string(proj.Schema), "__READS": string(rj), "__ASSETS": string(asj), "__STAGE": string(stage), "__PROVIDER_NAMES": string(names)} {
 			if err := g.Set(ctx, name, v); err != nil {
 				return err
 			}
@@ -304,7 +368,7 @@ func (e *Engine) Pass(ctx context.Context, proj *Project, assume map[string]bool
 		switch {
 		case p.Stop != nil && p.Stop.Kind == StopRead:
 			r := p.Stop.Read
-			lk.Reads[r.Key] = e.read(ctx, *r)
+			lk.Reads[r.Key] = e.read(ctx, proj, *r)
 		case p.Stop != nil && p.Stop.Kind == StopAsset:
 			var res AssetResult
 			hash, err := assetHash(proj.Dir, p.Stop.Path)
@@ -319,8 +383,8 @@ func (e *Engine) Pass(ctx context.Context, proj *Project, assume map[string]bool
 	}
 }
 
-func (e *Engine) read(ctx context.Context, r ReadReq) ReadResult {
-	p, ok := e.Providers.Lookup(r.Provider)
+func (e *Engine) read(ctx context.Context, proj *Project, r ReadReq) ReadResult {
+	p, ok := proj.Providers.Lookup(r.Provider)
 	if !ok {
 		return ReadResult{Error: &Failure{"E_UNKNOWN_PROVIDER", "no provider " + r.Provider}}
 	}

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -23,6 +24,9 @@ const MaxRounds = 50
 type Runner struct {
 	Engine *engine.Engine
 	State  *state.State
+	// Providers resolves each row's provider by name: the program's, and
+	// those the state recorded for rows the program no longer declares.
+	Providers *provider.Registry
 	// Lock, when set, is the stage lock the run holds. The runner stops
 	// dispatching once steier abort asks it to.
 	Lock *state.Lock
@@ -243,9 +247,9 @@ func firstLine(err error) string {
 }
 
 func (r *Runner) providerFor(name string) (provider.Provider, error) {
-	p, ok := r.Engine.Providers.Lookup(name)
+	p, ok := r.Providers.Lookup(name)
 	if !ok {
-		return nil, provider.Errorf("E_UNKNOWN_PROVIDER", "no provider %s in this steier binary", name)
+		return nil, provider.Errorf("E_UNKNOWN_PROVIDER", "no provider %s is loaded: the program does not name it and the state records no folder for it", name)
 	}
 	return p, nil
 }
@@ -286,7 +290,11 @@ func (r *Runner) applyOne(ctx context.Context, d engine.Decl) error {
 	if err != nil {
 		return err
 	}
-	return r.State.Record(d.Key, &state.Row{Type: d.Type, Provider: d.Provider, Config: d.Config, Props: d.Props, Outputs: out.Outputs, Deps: d.Deps, Physical: out.Physical})
+	dir := r.Providers.Dir(d.Provider)
+	if rel, err := filepath.Rel(r.Engine.Env.Dir, dir); err == nil {
+		dir = filepath.ToSlash(rel)
+	}
+	return r.State.Record(d.Key, &state.Row{Type: d.Type, Provider: d.Provider, Config: d.Config, Props: d.Props, Outputs: out.Outputs, Deps: d.Deps, Physical: out.Physical}, dir)
 }
 
 // Destroy deletes every row, dependents first.

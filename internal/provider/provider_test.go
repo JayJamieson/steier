@@ -43,7 +43,7 @@ func TestTextRefusesPending(t *testing.T) {
 }
 
 func TestSchemaKeepsFieldOrder(t *testing.T) {
-	in := `{"types":{"s3.Bucket":{"props":{"name":{"type":"string"}},"outputs":{"region":{"type":"string"},"arn":{"type":"string"},"name":{"type":"string","echo":"name"}}}}}`
+	in := `{"name":"fake","types":{"s3.Bucket":{"props":{"name":{"type":"string"}},"outputs":{"region":{"type":"string"},"arn":{"type":"string"},"name":{"type":"string","echo":"name"}}}}}`
 	s, err := ParseSchema([]byte(in))
 	if err != nil {
 		t.Fatal(err)
@@ -52,7 +52,7 @@ func TestSchemaKeepsFieldOrder(t *testing.T) {
 	if string(out) != in {
 		t.Errorf("round trip changed the schema:\n%s\nwant\n%s", out, in)
 	}
-	bad := `{"types":{"a.B":{"props":{},"outputs":{"x":{"type":"string","echo":"nope"}}}}}`
+	bad := `{"name":"fake","types":{"a.B":{"props":{},"outputs":{"x":{"type":"string","echo":"nope"}}}}}`
 	if _, err := ParseSchema([]byte(bad)); err == nil {
 		t.Error("an echo of a missing prop passed Check")
 	}

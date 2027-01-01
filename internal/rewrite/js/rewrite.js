@@ -18,6 +18,12 @@ function children(node) {
 const WRAPPED_BINARY = new Set(["+", "-", "*", "/", "%", "**", "===", "!==", "==", "!=", "<", ">", "<=", ">="]);
 const LOGICAL = { "&&": "and", "||": "or", "??": "nullish" };
 
+// A provider's folder is found before the program runs, so the path must be
+// written out where steier.provider is called.
+const isProviderCall = (n) =>
+  n.callee.type === "MemberExpression" && !n.callee.computed && n.callee.object.type === "Identifier" &&
+  n.callee.object.name === "steier" && n.callee.property.type === "Identifier" && n.callee.property.name === "provider";
+
 export function rewrite(src, file) {
   const ast = parse(src, { ecmaVersion: "latest", sourceType: "module", preserveParens: true, locations: true });
   const opens = new Map(), closes = new Map(), over = new Map();
@@ -28,6 +34,7 @@ export function rewrite(src, file) {
   const wrap = (n, fn, extra = "") => { open(n.start, `__d.${fn}(`); close(n.end, `, ${site(n)}${extra})`); };
 
   let edits = 0;
+  const providers = [];
   function visit(n) {
     switch (n.type) {
       case "IfStatement": case "WhileStatement": case "DoWhileStatement": case "ConditionalExpression":
@@ -78,6 +85,23 @@ export function rewrite(src, file) {
         for (const e of n.quasi.expressions) visit(e);
         visit(n.tag); return;
       case "CallExpression":
+        if (isProviderCall(n)) {
+          const a = n.arguments[0];
+          const where = `${file}:${n.loc.start.line}:${n.loc.start.column + 1}`;
+          if (!a || a.type !== "Literal" || typeof a.value !== "string") {
+            throw new Error(`${where}: steier.provider takes a string literal path, such as "./providers/slicer"`);
+          }
+          if (!a.value.startsWith("./") && !a.value.startsWith("../")) {
+            throw new Error(`${where}: the provider path ${JSON.stringify(a.value)} must start with ./ or ../`);
+          }
+          if (n.arguments.length > 2) throw new Error(`${where}: steier.provider takes a path and a config`);
+          overwrite(n.callee.start, n.callee.end, "__d.provider");
+          open(a.start, `${JSON.stringify(file)}, `);
+          providers.push({ path: a.value, at: where });
+          edits++;
+          for (const c of n.arguments.slice(1)) visit(c);
+          return;
+        }
         if (n.callee.type === "MemberExpression" && !n.callee.computed && n.callee.object.type === "Identifier" &&
             n.callee.object.name === "JSON" && n.callee.property.name === "stringify") {
           overwrite(n.callee.start, n.callee.end, "__d.stringify"); edits++;
@@ -103,5 +127,5 @@ export function rewrite(src, file) {
     if (w) { out += w.t; i = w.e; }
   }
   out += src.slice(i);
-  return { code: out, edits };
+  return { code: out, edits, providers };
 }

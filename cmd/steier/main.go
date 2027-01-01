@@ -65,7 +65,7 @@ func init() {
 		{name: "destroy", args: "[--yes]", summary: "delete everything the stage's state holds", staged: true, run: cmdDestroy},
 		{name: "refresh", args: "[--check] [--write]", summary: "compare the state with what is live", staged: true, run: cmdRefresh},
 		{name: "status", summary: "summarize the state and say what to do next", staged: true, run: cmdStatus},
-		{name: "schema", args: "[<provider or type>]", summary: "list providers and types, or print one schema", run: cmdSchema},
+		{name: "schema", args: "[<provider or type>]", summary: "list the program's providers and types, or print one schema", staged: true, run: cmdSchema},
 		{name: "secret", args: "set <name>", summary: "store a secret for the stage, read from stdin", staged: true, run: cmdSecret},
 		{name: "abort", summary: "ask the run holding the stage lock to stop", staged: true, run: cmdAbort},
 	}

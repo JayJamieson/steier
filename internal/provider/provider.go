@@ -1,17 +1,13 @@
 // SPDX-License-Identifier: MIT
 
-// Package provider is the contract between steier and the things it manages.
+// Package provider is the seam between steier's engine and the things it
+// manages.
 //
 // A provider owns a set of resource types and reads. It publishes them in a
 // Schema, and steier calls Apply, Refresh, Delete and Read with requests the
-// planner has already checked against that schema. steier registers
-// providers by name in a Registry, and a program reaches one with
-// steier.provider(name, config).
-//
-// There are two ways to write one. A Go provider implements Provider
-// directly. A JavaScript provider is a schema, an ES module driver and the
-// ajar host modules it needs, which provider/jsdriver turns into a Provider.
-// docs/providers.md walks through both.
+// planner has already checked against that schema. Providers are folders
+// loaded at runtime (see internal/jsdriver and docs/providers.md). This
+// interface is internal: the folder contract is the public extension point.
 package provider
 
 import (

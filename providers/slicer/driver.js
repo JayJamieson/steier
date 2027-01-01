@@ -1,17 +1,144 @@
 // SPDX-License-Identifier: MIT
 
-import * as slicer from "app:slicer";
+// The Slicer provider: microVMs, files on them, commands run on them, and
+// files copied back, over the Slicer daemon's REST API.
+//
+// config.url is the daemon's unix socket path (starting with / or ./) or its
+// http(s) URL. config.token, usually steier.secret("slicer_token"), is sent
+// as a bearer token; steier resolves it in Go, so this file never sees it.
+
+import { request } from "steier:http";
+import * as fs from "steier:fs";
 
 function typed(tag, message) {
   return Object.assign(new Error(message), { tag });
 }
 
+// The daemon waits for the VM's agent, or its userdata, before it answers.
+const CREATE_WAIT = "10m0s";
+const CREATE_TIMEOUT_MS = 11 * 60 * 1000;
+const GIB = 1024 * 1024 * 1024;
+
+function slicerClient(config) {
+  const url = config?.url ?? "";
+  if (url === "") throw typed("slicer.Config", "the slicer provider needs config.url: the daemon's unix socket path or http(s) URL");
+  const socket = url.startsWith("/") || url.startsWith("./") ? url : undefined;
+  const base = socket ? "http://slicer" : url.replace(/\/+$/, "");
+  const auth = config.token ? { Authorization: { $join: ["Bearer ", config.token] } } : {};
+
+  async function call(method, path, opts = {}) {
+    return request({
+      method,
+      url: base + path,
+      socket,
+      query: opts.query,
+      headers: { "User-Agent": "steier", ...auth, ...(opts.headers ?? {}) },
+      body: opts.body,
+      response: opts.response,
+      timeout: opts.timeout,
+    });
+  }
+  const text = (r) => (typeof r.body === "string" ? r.body : JSON.stringify(r.body)).trim();
+  const failed = (what, r) => typed("slicer.API", `${what}: ${r.status} ${text(r)}`);
+  const ok = async (what, method, path, opts) => {
+    const r = await call(method, path, opts);
+    if (r.status !== 200 && r.status !== 201) throw failed(what, r);
+    return r.body;
+  };
+  const vm = (name) => `/vm/${encodeURIComponent(name)}`;
+  const fromNode = (n) => ({ hostname: n.hostname, ip: (n.ip ?? "").split("/")[0], group: n.hostgroup ?? "", tags: n.tags ?? [] });
+
+  const c = {
+    async groups() {
+      const gs = await ok("list host groups", "GET", "/hostgroup", { response: "json" });
+      return gs.map((g) => ({ name: g.name, cpus: g.cpus ?? 0, ramGb: Math.floor((g.ram_bytes ?? 0) / GIB), count: g.count ?? 0 }));
+    },
+    async listVMs(tag) {
+      const nodes = await ok("list VMs", "GET", "/nodes", { query: tag ? { tag } : undefined, response: "json" });
+      return (nodes ?? []).map(fromNode);
+    },
+    async findVM(tag) {
+      return (await c.listVMs(tag)).find((v) => v.tags.includes(tag)) ?? null;
+    },
+    async createVM({ group, cpus, ramGb, tags, userdata }) {
+      if (!group) {
+        const gs = await c.groups();
+        if (gs.length !== 1) throw typed("slicer.Config", `set config.group: the daemon has ${gs.length} host groups (${gs.map((g) => g.name).join(", ")})`);
+        group = gs[0].name;
+      }
+      const body = { persistent: true };
+      if (cpus) body.cpus = cpus;
+      if (ramGb) body.ram_bytes = ramGb * GIB;
+      if (tags?.length) body.tags = tags;
+      if (userdata) body.userdata = userdata;
+      const res = await ok("create VM", "POST", `/hostgroup/${encodeURIComponent(group)}/nodes`, {
+        query: { wait: userdata ? "userdata" : "agent", timeout: CREATE_WAIT },
+        body,
+        response: "json",
+        timeout: CREATE_TIMEOUT_MS,
+      });
+      return fromNode({ ...res, hostgroup: res.hostgroup || group, tags });
+    },
+    async deleteVM(group, hostname) {
+      const r = await call("DELETE", `/hostgroup/${encodeURIComponent(group)}/nodes/${encodeURIComponent(hostname)}`, { response: "json" });
+      if (r.status === 404) return;
+      if (r.status !== 200) throw failed(`delete VM ${hostname}`, r);
+      if (r.body?.error) throw typed("slicer.API", `delete VM ${hostname}: ${r.body.error}`);
+    },
+    async exec(hostname, { command, uid = 0, cwd = "", env = {} }) {
+      const query = { cmd: command, stdio: "text", uid: String(uid), gid: String(uid), shell: "/bin/bash", buffered: "true" };
+      const vars = Object.entries(env).map(([k, v]) => ({ $join: [`${k}=`, v] }));
+      if (vars.length) query.env = vars;
+      if (cwd) query.cwd = cwd;
+      const r = await ok(`exec on ${hostname}`, "POST", `${vm(hostname)}/exec`, { query, response: "json" });
+      // Output must arrive as text: steier replaces secrets in text before
+      // it reaches this VM, and could not inside base64.
+      if (r.encoding && r.encoding !== "text") throw typed("slicer.API", `exec on ${hostname} returned ${r.encoding} output, not text`);
+      return { exitCode: r.exit_code ?? 0, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+    },
+    async upload(hostname, path, body, uid = 0, mode = "") {
+      const query = { path, uid: String(uid), gid: String(uid) };
+      if (mode) query.permissions = mode;
+      await ok(`write ${path} on ${hostname}`, "POST", `${vm(hostname)}/cp`, {
+        query,
+        body,
+        headers: { "Content-Type": "application/octet-stream" },
+        response: "text",
+      });
+    },
+    async download(hostname, path, dest) {
+      const get = (mode, extra) =>
+        call("GET", `${vm(hostname)}/cp`, { query: { path, mode, ...extra }, headers: { Accept: "application/octet-stream" }, response: { file: dest } });
+      let r = await get("cp-v1-binary", { copy_semantics: "cp-v1" });
+      if (r.status === 400 && text(r).includes("invalid mode: cp-v1-binary")) r = await get("binary", {});
+      if (r.status !== 200) throw failed(`copy ${path} from ${hostname}`, r);
+      return r.body;
+    },
+    async remove(hostname, path) {
+      if (!(await c.listVMs()).some((v) => v.hostname === hostname)) return;
+      const st = await call("GET", `${vm(hostname)}/fs/stat`, { query: { path }, response: "json" });
+      if (st.status === 404) return;
+      if (st.status !== 200) throw failed(`stat ${path} on ${hostname}`, st);
+      await ok(`remove ${path} on ${hostname}`, "DELETE", `${vm(hostname)}/fs/remove`, { query: { path, recursive: "false" }, response: "text" });
+    },
+    async vmExists(hostname) {
+      return (await c.listVMs()).some((v) => v.hostname === hostname);
+    },
+  };
+  return c;
+}
+
+const sha256On = async (c, hostname, path) =>
+  (await c.exec(hostname, { command: `sha256sum ${JSON.stringify(path)} | cut -d' ' -f1` })).stdout.trim();
+
 const types = {
   "slicer.vm.VM": {
     async apply({ tag, props, config }) {
-      let vm = await slicer.findVM({ tag });
+      const c = slicerClient(config);
+      // Adopt a VM an interrupted run created before it could save state.
+      let vm = await c.findVM(tag);
       if (!vm) {
-        vm = await slicer.createVM({
+        vm = await c.createVM({
           group: props.group ?? config.group ?? "",
           cpus: props.cpus ?? 0,
           ramGb: props.ramGb ?? 0,
@@ -22,10 +149,10 @@ const types = {
       return { physical: vm.hostname, outputs: { hostname: vm.hostname, ip: vm.ip, group: vm.group } };
     },
     async destroy({ prior }) {
-      await slicer.deleteVM({ hostname: prior.physical, group: prior.outputs.group });
+      await slicerClient(prior.config).deleteVM(prior.outputs.group, prior.physical);
     },
     async refresh({ prior, tag }) {
-      const vm = await slicer.findVM({ tag });
+      const vm = await slicerClient(prior.config).findVM(tag);
       if (!vm) return { exists: false };
       const drift = [];
       if (vm.hostname !== prior.outputs.hostname) drift.push(`hostname is ${vm.hostname}, state has ${prior.outputs.hostname}`);
@@ -35,57 +162,56 @@ const types = {
   },
 
   "slicer.vm.Exec": {
-    async apply({ props }) {
-      const r = await slicer.exec({ hostname: props.vm, command: props.run, uid: props.uid ?? 0, cwd: props.cwd ?? "", env: props.env ?? {} });
+    async apply({ props, config }) {
+      const r = await slicerClient(config).exec(props.vm, { command: props.run, uid: props.uid ?? 0, cwd: props.cwd ?? "", env: props.env ?? {} });
       if (r.exitCode !== 0 && !props.allowFailure) {
         throw typed("slicer.ExecFailed", `exit ${r.exitCode}: ${(r.stderr || r.stdout).trim().slice(-800)}`);
       }
       return { physical: props.vm, outputs: { exitCode: r.exitCode, stdout: r.stdout } };
     },
     async destroy({ prior }) {
-      if (prior.props.destroy) await slicer.exec({ hostname: prior.props.vm, command: prior.props.destroy, uid: prior.props.uid ?? 0, cwd: "", env: {} });
+      const c = slicerClient(prior.config);
+      // Observe first: a VM that is already gone has nothing to undo.
+      if (prior.props.destroy && (await c.vmExists(prior.props.vm))) {
+        await c.exec(prior.props.vm, { command: prior.props.destroy, uid: prior.props.uid ?? 0 });
+      }
     },
     async refresh({ prior }) {
-      return { exists: await vmExists(prior.props.vm), drift: [] };
+      return { exists: await slicerClient(prior.config).vmExists(prior.props.vm), drift: [] };
     },
   },
 
   "slicer.vm.File": {
-    async apply({ props }) {
-      const uid = props.uid ?? 0;
-      const mode = props.mode ?? "0644";
-      if (props.source) await slicer.copyIn({ hostname: props.vm, local: props.source.path, path: props.path, uid, mode });
-      else await slicer.writeFile({ hostname: props.vm, path: props.path, content: props.content ?? "", uid, mode });
-      const r = await slicer.exec({ hostname: props.vm, command: `sha256sum ${JSON.stringify(props.path)} | cut -d' ' -f1`, uid: 0, cwd: "", env: {} });
-      return { physical: `${props.vm}:${props.path}`, outputs: { path: props.path, sha256: r.stdout.trim() } };
+    async apply({ props, config }) {
+      const c = slicerClient(config);
+      const body = props.source ? { file: props.source.path } : (props.content ?? "");
+      await c.upload(props.vm, props.path, body, props.uid ?? 0, props.mode ?? "0644");
+      return { physical: `${props.vm}:${props.path}`, outputs: { path: props.path, sha256: await sha256On(c, props.vm, props.path) } };
     },
     async destroy({ prior }) {
-      await slicer.remove({ hostname: prior.props.vm, path: prior.props.path });
+      await slicerClient(prior.config).remove(prior.props.vm, prior.props.path);
     },
     async refresh({ prior }) {
-      if (!(await vmExists(prior.props.vm))) return { exists: false };
-      const r = await slicer.exec({ hostname: prior.props.vm, command: `sha256sum ${JSON.stringify(prior.props.path)} | cut -d' ' -f1`, uid: 0, cwd: "", env: {} });
-      const live = r.stdout.trim();
-      if (r.exitCode !== 0 || live === "") return { exists: false };
+      const c = slicerClient(prior.config);
+      if (!(await c.vmExists(prior.props.vm))) return { exists: false };
+      const live = await sha256On(c, prior.props.vm, prior.props.path);
+      if (live === "") return { exists: false };
       return { exists: true, drift: live === prior.outputs.sha256 ? [] : [`content sha256 is ${live.slice(0, 12)}, state has ${prior.outputs.sha256.slice(0, 12)}`] };
     },
   },
 
   "slicer.vm.Download": {
-    async refresh({ prior }) {
-      return { exists: await vmExists(prior.props.vm), drift: [] };
-    },
-    async apply({ props }) {
-      const r = await slicer.copyOut({ hostname: props.vm, path: props.path, local: props.dest });
-      return { physical: props.dest, outputs: { dest: props.dest, sha256: r.sha256, bytes: r.bytes } };
+    async apply({ props, config }) {
+      await slicerClient(config).download(props.vm, props.path, props.dest);
+      const st = await fs.stat(props.dest);
+      return { physical: props.dest, outputs: { dest: props.dest, sha256: await fs.sha256(props.dest), bytes: st.size } };
     },
     async destroy() {},
+    async refresh({ prior }) {
+      return { exists: await slicerClient(prior.config).vmExists(prior.props.vm), drift: [] };
+    },
   },
 };
-
-async function vmExists(hostname) {
-  return (await slicer.listVMs()).some((vm) => vm.hostname === hostname);
-}
 
 function typeOf(name) {
   const t = types[name];
@@ -106,9 +232,9 @@ export async function refresh(input) {
   return typeOf(input.type).refresh(input);
 }
 
-export async function read({ type, args }) {
+export async function read({ type, config, args }) {
   if (type === "slicer.groups.getGroup") {
-    const groups = await slicer.groups();
+    const groups = await slicerClient(config).groups();
     const g = groups.find((x) => x.name === args.name);
     if (!g) throw typed("E_NOT_FOUND", `no host group ${args.name}; there are ${groups.map((x) => x.name).join(", ")}`);
     return g;

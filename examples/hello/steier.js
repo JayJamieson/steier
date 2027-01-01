@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: MIT
 
-// One Slicer VM and one command on it. steier plan shows what apply would
-// do; steier apply makes it so. steier reference lists what a program can say.
-const slicer = steier.provider("slicer", { group: "vm" })
+// One Slicer VM and one command on it. Set the daemon's token first:
+//   steier secret set slicer_token < ~/.slicer/token
+const GROUP = "vm"
+const slicer = steier.provider("../../providers/slicer", {
+  url: "/home/jay/vm/slicer.sock", // the Slicer daemon's socket; change it to yours
+  token: steier.secret("slicer_token"), // steier secret set slicer_token < ~/.slicer/token
+  group: GROUP,
+})
 
 const vm = slicer.vm.VM("hello", { cpus: 1, ramGb: 1 })
 

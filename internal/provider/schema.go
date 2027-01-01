@@ -6,20 +6,26 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"regexp"
 )
 
 // Schema is what a provider offers a program. Type and read names are
 // relative to the provider, such as "vm.VM", and a program reaches them as
-// steier.provider("slicer").vm.VM(...), whose full name is "slicer.vm.VM".
+// steier.provider("./providers/slicer").vm.VM(...), whose full name is
+// "slicer.vm.VM" when the schema's name is "slicer".
 //
-// It encodes as the schema.json a JavaScript provider ships:
+// It encodes as a provider folder's schema.json:
 //
 //	{
+//	  "name": "slicer",
 //	  "config": { "group": { "type": "string" } },
 //	  "types": { "vm.VM": { "props": {...}, "outputs": {...} } },
 //	  "reads": { "groups.getGroup": { "args": {...} } }
 //	}
 type Schema struct {
+	// Name is the provider's name, the first part of every type and read
+	// name and of every resource key.
+	Name   string          `json:"name"`
 	Config Fields          `json:"config,omitempty"`
 	Types  map[string]Type `json:"types"`
 	Reads  map[string]Read `json:"reads,omitempty"`
@@ -145,9 +151,15 @@ func ParseSchema(data []byte) (Schema, error) {
 	return s, s.Check()
 }
 
-// Check reports the first problem with the schema: a field with no type, or
-// an echo that names no string prop.
+var validName = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+
+// Check reports the first problem with the schema: a name that is not a
+// lowercase identifier, a field with no type, or an echo that names no
+// string prop.
 func (s Schema) Check() error {
+	if !validName.MatchString(s.Name) {
+		return fmt.Errorf("schema: name %q must be a lowercase identifier, such as \"slicer\"", s.Name)
+	}
 	check := func(where string, fs Fields) error {
 		for _, f := range fs {
 			if f.Type == "" {

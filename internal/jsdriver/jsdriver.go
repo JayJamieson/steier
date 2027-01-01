@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 
-// Package jsdriver turns a schema, an ES module driver and the ajar host
-// modules the driver imports into a provider.Provider.
+// Package jsdriver loads a provider folder: a schema.json and an ES module
+// driver.js, run in ajar sandboxes with steier's platform modules.
 //
-// Every call runs in a fresh ajar sandbox that is closed before the call
-// returns, so no state leaks from one resource to the next. The driver
-// exports four async functions, each taking one object:
+// Every call runs in a fresh sandbox that is closed before the call returns,
+// so no state leaks from one resource to the next. The driver exports four
+// async functions, each taking one object:
 //
 //	apply({ op, type, key, tag, project, stage, config, props, prior })
 //	    → { physical, outputs }
@@ -15,12 +15,13 @@
 //
 // prior is { physical, config, props, outputs } as the state recorded it,
 // or null for a create. destroy is named for JavaScript, where delete is a
-// reserved word. The driver does its I/O through the host modules, whose Go
-// functions run off the sandbox's owner goroutine and resolve promises.
+// reserved word. The driver reaches the world through steier:http and
+// steier:fs, whose Go functions run off the sandbox's owner goroutine and
+// resolve promises.
 //
-// Props reach the driver with secret handles in place. The driver passes
-// them on to a host module, which decodes them into provider.Text and
-// resolves them in Go, so a secret's value never enters the driver's VM.
+// Config and props reach the driver with secret handles in place. The
+// driver passes them on to steier:http, which resolves them in Go at send
+// time, so a secret's value never enters the driver's VM.
 //
 // With STEIER_JOURNAL_DIR set, each call writes an ajar journal of
 // everything that crossed into and out of the VM to that directory.
@@ -31,9 +32,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/JayJamieson/ajar/platform"
@@ -46,45 +47,36 @@ import (
 // JournalEnv names the directory that receives a journal per driver call.
 const JournalEnv = "STEIER_JOURNAL_DIR"
 
-// Config describes a JavaScript provider.
-type Config struct {
-	// Name is the provider's registered name, used in journal file names.
-	Name string
-	// Schema is the provider's schema.json.
-	Schema []byte
-	// Source holds Entry and every module it imports.
-	Source fs.FS
-	// Entry is the driver module, "driver.js" if empty.
-	Entry string
-	// Modules returns the host modules for one call, bound to its Env, such
-	// as a module that resolves secrets with env.Secrets. It runs once per
-	// call. platform.Core() is always installed first.
-	Modules func(ctx context.Context, env provider.Env) ([]sandbox.Installer, error)
-	// CallTimeout bounds one call, 20 minutes if zero.
-	CallTimeout time.Duration
-}
+// SchemaFile and DriverFile are what make a folder a provider.
+const (
+	SchemaFile = "schema.json"
+	DriverFile = "driver.js"
+)
+
+// CallTimeout bounds one driver call.
+const CallTimeout = 20 * time.Minute
 
 type driver struct {
-	cfg    Config
+	dir    string
+	name   string
 	schema provider.Schema
 }
 
-// New checks the schema and returns the provider.
-func New(cfg Config) (provider.Provider, error) {
-	s, err := provider.ParseSchema(cfg.Schema)
+// Load opens the provider folder dir. The driver may import other modules
+// in the folder, and nothing outside it.
+func Load(dir string) (provider.Provider, error) {
+	b, err := os.ReadFile(filepath.Join(dir, SchemaFile))
 	if err != nil {
-		return nil, fmt.Errorf("provider %s: %w", cfg.Name, err)
+		return nil, fmt.Errorf("no provider in %s: %w", dir, err)
 	}
-	if cfg.Entry == "" {
-		cfg.Entry = "driver.js"
+	s, err := provider.ParseSchema(b)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", filepath.Join(dir, SchemaFile), err)
 	}
-	if cfg.CallTimeout == 0 {
-		cfg.CallTimeout = 20 * time.Minute
+	if _, err := os.Stat(filepath.Join(dir, DriverFile)); err != nil {
+		return nil, fmt.Errorf("provider %s has no %s: %w", s.Name, DriverFile, err)
 	}
-	if _, err := fs.Stat(cfg.Source, cfg.Entry); err != nil {
-		return nil, fmt.Errorf("provider %s: %w", cfg.Name, err)
-	}
-	return &driver{cfg: cfg, schema: s}, nil
+	return &driver{dir: dir, name: s.Name, schema: s}, nil
 }
 
 func (d *driver) Schema() provider.Schema { return d.schema }
@@ -141,27 +133,23 @@ func (d *driver) Read(ctx context.Context, req provider.ReadRequest) (json.RawMe
 }
 
 func (d *driver) call(ctx context.Context, env provider.Env, fn string, input, output any) (err error) {
-	globals := []sandbox.Installer{platform.Core()}
-	if d.cfg.Modules != nil {
-		mods, err := d.cfg.Modules(ctx, env)
-		if err != nil {
-			return err
-		}
-		globals = append(globals, mods...)
+	if env.Secrets == nil {
+		env.Secrets = provider.StaticSecrets{}
 	}
+	globals := []sandbox.Installer{platform.Core(), httpModule(env), fsModule(env)}
 	log := env.Log
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
 	cfg := sandbox.Config{
-		Source:      source.FS(d.cfg.Source),
+		Source:      source.Dir(d.dir),
 		Globals:     globals,
-		CallTimeout: d.cfg.CallTimeout,
-		Log:         log.With("provider", d.cfg.Name),
-		Name:        d.cfg.Name + "." + fn,
+		CallTimeout: CallTimeout,
+		Log:         log.With("provider", d.name),
+		Name:        d.name + "." + fn,
 	}
 	if dir := os.Getenv(JournalEnv); dir != "" {
-		f, err := os.CreateTemp(dir, d.cfg.Name+"-"+fn+"-*.jsonl")
+		f, err := os.CreateTemp(dir, d.name+"-"+fn+"-*.jsonl")
 		if err != nil {
 			return err
 		}
@@ -177,7 +165,7 @@ func (d *driver) call(ctx context.Context, env provider.Env, fn string, input, o
 			err = cerr
 		}
 	}()
-	if err := sb.Load(ctx, d.cfg.Entry); err != nil {
+	if err := sb.Load(ctx, DriverFile); err != nil {
 		return scriptError(err)
 	}
 	in, err := json.Marshal(input)

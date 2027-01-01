@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: MIT
 
-// One Slicer VM and one command on it. steier plan shows what apply would
-// do; steier apply makes it so. steier reference lists what a program can say.
-const slicer = steier.provider("slicer", { group: "vm" })
+// steier.js says what should exist, and steier apply makes it so. This one
+// declares nothing yet. Name a provider by its folder, relative to this file,
+// then declare resources with it:
+//
+//   const slicer = steier.provider("./providers/slicer", {
+//     url: "/path/to/slicer.sock",
+//     token: steier.secret("slicer_token"),
+//     group: "vm",
+//   })
+//   const vm = slicer.vm.VM("hello", { cpus: 1, ramGb: 1 })
+//   export const ip = vm.ip
+//
+// steier reference lists what a program can say.
 
-const vm = slicer.vm.VM("hello", { cpus: 1, ramGb: 1 })
-
-export const greeting = slicer.vm.Exec("hello-uname", {
-  vm: vm.hostname,
-  run: "echo hello from $(hostname) && uname -r",
-}).stdout
-
-export const ip = vm.ip
+export const stage = steier.stage

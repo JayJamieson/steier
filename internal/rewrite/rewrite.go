@@ -10,6 +10,7 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -40,21 +41,37 @@ func New(ctx context.Context) (*Rewriter, error) {
 	return &Rewriter{sb}, nil
 }
 
-// Rewrite returns the instrumented source of one file and the number of
-// sites it wrapped. file is the project-relative name used in locations.
-func (r *Rewriter) Rewrite(ctx context.Context, src, file string) (code string, edits int, err error) {
+// ProviderRef is a steier.provider call: the literal path it names and
+// where it is.
+type ProviderRef struct {
+	Path string `json:"path"`
+	At   string `json:"at"`
+}
+
+// Result is one rewritten file.
+type Result struct {
+	Code      string        `json:"code"`
+	Edits     int           `json:"edits"`
+	Providers []ProviderRef `json:"providers"`
+}
+
+// Rewrite instruments one file. file is the project-relative name used in
+// locations. A steier.provider call becomes __d.provider(file, path,
+// config), and its path is listed in Providers.
+func (r *Rewriter) Rewrite(ctx context.Context, src, file string) (Result, error) {
 	a, _ := json.Marshal(src)
 	b, _ := json.Marshal(file)
 	out, err := r.sb.Call(ctx, "rewrite", a, b)
 	if err != nil {
-		return "", 0, fmt.Errorf("rewrite %s: %w", file, err)
+		var se *sandbox.ScriptError
+		if errors.As(err, &se) {
+			return Result{}, fmt.Errorf("rewrite %s: %s", file, se.Message)
+		}
+		return Result{}, fmt.Errorf("rewrite %s: %w", file, err)
 	}
-	var res struct {
-		Code  string `json:"code"`
-		Edits int    `json:"edits"`
-	}
+	var res Result
 	err = json.Unmarshal(out, &res)
-	return res.Code, res.Edits, err
+	return res, err
 }
 
 // Close releases the sandbox.

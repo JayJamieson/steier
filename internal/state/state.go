@@ -46,10 +46,14 @@ type State struct {
 	Version int             `json:"version"`
 	LastGen int64           `json:"lastGen"`
 	Rows    map[string]*Row `json:"rows"`
+	// Providers maps each provider's name to the folder it was loaded from,
+	// relative to the project, so refresh, destroy and the deletion of rows
+	// the program dropped can load it without the program.
+	Providers map[string]string `json:"providers,omitempty"`
 }
 
 func loadState(path string) (*State, error) {
-	s := &State{path: path, Version: 1, Rows: map[string]*Row{}}
+	s := &State{path: path, Version: 1, Rows: map[string]*Row{}, Providers: map[string]string{}}
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return s, nil
@@ -62,6 +66,9 @@ func loadState(path string) (*State, error) {
 	}
 	if s.Rows == nil {
 		s.Rows = map[string]*Row{}
+	}
+	if s.Providers == nil {
+		s.Providers = map[string]string{}
 	}
 	return s, nil
 }
@@ -109,12 +116,13 @@ func (s *State) Snapshot() map[string]*Row {
 	return out
 }
 
-// Record stores r as the row just applied for key. It keeps the prior
-// row's Gen, or takes a new one when key has no row, and notes each
-// dependency's current Gen.
-func (s *State) Record(key string, r *Row) error {
+// Record stores r as the row just applied for key, by the provider loaded
+// from providerDir. It keeps the prior row's Gen, or takes a new one when
+// key has no row, and notes each dependency's current Gen.
+func (s *State) Record(key string, r *Row, providerDir string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.Providers[r.Provider] = providerDir
 	if prior := s.Rows[key]; prior != nil {
 		r.Gen = prior.Gen
 	} else {
@@ -145,6 +153,17 @@ func (s *State) Drop(key string) error {
 	defer s.mu.Unlock()
 	delete(s.Rows, key)
 	return s.saveLocked()
+}
+
+// ProviderDirs returns each recorded provider's folder, by name.
+func (s *State) ProviderDirs() map[string]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]string, len(s.Providers))
+	for k, v := range s.Providers {
+		out[k] = v
+	}
+	return out
 }
 
 // JSON returns the rows as the planner reads them.

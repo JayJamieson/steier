@@ -18,7 +18,7 @@ import (
 	"github.com/JayJamieson/steier/internal/state"
 )
 
-const program = `const fake = steier.provider("fake")
+const program = `const fake = steier.provider("./fake")
 const b = fake.s3.Bucket("assets", { name: "assets" })
 const fn = fake.lambda.Function("api", { bucket: b.arn, dbUrl: steier.secret("db") })
 fake.dns.Record("api", { name: "api", value: fn.url })
@@ -46,13 +46,11 @@ func newFixture(t *testing.T) *fixture {
 	}
 	t.Cleanup(func() { rw.Close() })
 	fake := fakeprovider.New()
-	reg := provider.NewRegistry()
-	reg.Register("fake", fake)
 	stage, _ := w.Stage("dev")
 	st, _ := stage.Load()
 	env := provider.Env{Project: "proj", Stage: "dev", Dir: w.Dir, Secrets: provider.StaticSecrets{"db": "s3cr3t-value"}}
 	f := &fixture{t: t, dir: w.Dir, fake: fake, stage: stage,
-		runner: &Runner{Engine: &engine.Engine{Rewriter: rw, Providers: reg, Env: env}, State: st}}
+		runner: &Runner{Engine: &engine.Engine{Rewriter: rw, Env: env, Open: func(string) (provider.Provider, error) { return fake, nil }}, State: st}}
 	f.write(program)
 	return f
 }
@@ -68,6 +66,7 @@ func (f *fixture) project() *engine.Project {
 	if err != nil {
 		f.t.Fatal(err)
 	}
+	f.runner.Providers = proj.Providers
 	return proj
 }
 
@@ -212,7 +211,7 @@ func TestSavedPlanHoldsTheRun(t *testing.T) {
 func TestOrphansAndDestroy(t *testing.T) {
 	f := newFixture(t)
 	f.mustConverge()
-	f.write(`steier.provider("fake").s3.Bucket("assets", { name: "assets" })` + "\n")
+	f.write(`steier.provider("./fake").s3.Bucket("assets", { name: "assets" })` + "\n")
 	v := f.runner.Plan(context.Background(), f.project())
 	var dels []string
 	for _, c := range v.Changes {

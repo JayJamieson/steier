@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -16,18 +17,11 @@ import (
 	"github.com/JayJamieson/steier/docs"
 	"github.com/JayJamieson/steier/internal/apply"
 	"github.com/JayJamieson/steier/internal/engine"
+	"github.com/JayJamieson/steier/internal/jsdriver"
 	"github.com/JayJamieson/steier/internal/provider"
 	"github.com/JayJamieson/steier/internal/rewrite"
 	"github.com/JayJamieson/steier/internal/state"
-	"github.com/JayJamieson/steier/providers/slicer"
 )
-
-// registry is every provider this binary offers.
-func registry() *provider.Registry {
-	r := provider.NewRegistry()
-	r.Register("slicer", slicer.New())
-	return r
-}
 
 // session is an opened stage with an engine ready to run its program.
 type session struct {
@@ -62,14 +56,45 @@ func (c *cli) open(ctx context.Context) (*session, error) {
 		Secrets: stage.Secrets(),
 		Log:     slog.New(slog.NewTextHandler(c.stderr, nil)),
 	}
-	eng := &engine.Engine{Rewriter: rw, Providers: registry(), Env: env}
+	eng := &engine.Engine{Rewriter: rw, Open: jsdriver.Load, Env: env}
 	return &session{ws: ws, stage: stage, state: st, rw: rw, runner: &apply.Runner{Engine: eng, State: st}}, nil
 }
 
 func (s *session) close() { s.rw.Close() }
 
+// load loads the program and the providers it names, plus those the state
+// recorded for rows the program no longer declares.
 func (s *session) load(ctx context.Context) (*engine.Project, error) {
-	return s.runner.Engine.Load(ctx, s.ws.Dir, s.stage.Name)
+	proj, err := s.runner.Engine.Load(ctx, s.ws.Dir, s.stage.Name)
+	if err != nil {
+		return nil, err
+	}
+	s.runner.Providers = proj.Providers
+	return proj, s.addRecorded()
+}
+
+// loadRecorded loads only the providers the state recorded, for commands
+// that act on the state without running the program.
+func (s *session) loadRecorded() error {
+	s.runner.Providers = provider.NewRegistry()
+	return s.addRecorded()
+}
+
+func (s *session) addRecorded() error {
+	for name, dir := range s.state.ProviderDirs() {
+		if _, ok := s.runner.Providers.Lookup(name); ok {
+			continue
+		}
+		abs := filepath.Join(s.ws.Dir, filepath.FromSlash(dir))
+		p, err := jsdriver.Load(abs)
+		if err != nil {
+			return fmt.Errorf("provider %s, recorded in the state at %s: %w", name, dir, err)
+		}
+		if err := s.runner.Providers.Register(p, abs); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // lock takes the stage lock and lets the runner hear steier abort.
@@ -292,6 +317,9 @@ func cmdDestroy(ctx context.Context, c *cli, args []string) int {
 		return c.errorf("%v", err)
 	}
 	defer lock.Close()
+	if err := s.loadRecorded(); err != nil {
+		return c.errorf("%v", err)
+	}
 	if n := s.state.Len(); n > 0 && c.interactive && !c.yes && !c.json {
 		for _, k := range s.state.Keys() {
 			fmt.Fprintf(c.stdout, "  -   %s\n", k)
@@ -319,6 +347,9 @@ func cmdRefresh(ctx context.Context, c *cli, args []string) int {
 			return c.errorf("%v", err)
 		}
 		defer lock.Close()
+	}
+	if err := s.loadRecorded(); err != nil {
+		return c.errorf("%v", err)
 	}
 	rows, err := s.runner.Refresh(ctx, c.write)
 	if err != nil {
@@ -437,23 +468,37 @@ func cmdStatus(ctx context.Context, c *cli, args []string) int {
 	return 0
 }
 
+// cmdSchema lists the providers the program names. It finds them the way
+// plan does, by reading each steier.provider call's literal path, so it runs
+// no pass and needs no daemon.
 func cmdSchema(ctx context.Context, c *cli, args []string) int {
-	reg := registry()
+	s, err := c.open(ctx)
+	if err != nil {
+		return c.errorf("%v", err)
+	}
+	defer s.close()
+	proj, err := s.load(ctx)
+	if err != nil {
+		return c.errorf("%v", err)
+	}
+	reg := proj.Providers
 	if len(args) == 0 {
 		type entry struct {
 			Provider string   `json:"provider"`
+			Dir      string   `json:"dir"`
 			Types    []string `json:"types"`
 			Reads    []string `json:"reads"`
 		}
-		var out []entry
+		out := []entry{}
 		for _, name := range reg.Names() {
 			p, _ := reg.Lookup(name)
-			s := p.Schema()
-			e := entry{Provider: name, Types: []string{}, Reads: []string{}}
-			for t := range s.Types {
+			sc := p.Schema()
+			dir, _ := filepath.Rel(s.ws.Dir, reg.Dir(name))
+			e := entry{Provider: name, Dir: filepath.ToSlash(dir), Types: []string{}, Reads: []string{}}
+			for t := range sc.Types {
 				e.Types = append(e.Types, name+"."+t)
 			}
-			for r := range s.Reads {
+			for r := range sc.Reads {
 				e.Reads = append(e.Reads, name+"."+r)
 			}
 			sort.Strings(e.Types)
@@ -464,8 +509,11 @@ func cmdSchema(ctx context.Context, c *cli, args []string) int {
 			writeJSON(c.stdout, map[string]any{"providers": out})
 			return 0
 		}
+		if len(out) == 0 {
+			fmt.Fprintln(c.stdout, "the program names no provider")
+		}
 		for _, e := range out {
-			fmt.Fprintln(c.stdout, e.Provider)
+			fmt.Fprintf(c.stdout, "%s  (%s)\n", e.Provider, e.Dir)
 			for _, t := range e.Types {
 				fmt.Fprintf(c.stdout, "  type  %s\n", t)
 			}
@@ -478,14 +526,14 @@ func cmdSchema(ctx context.Context, c *cli, args []string) int {
 	name, rest, _ := strings.Cut(args[0], ".")
 	p, ok := reg.Lookup(name)
 	if !ok {
-		return c.errorf("no provider %s. There are %s", name, strings.Join(reg.Names(), ", "))
+		return c.errorf("the program names no provider %s. It names: %s", name, strings.Join(reg.Names(), ", "))
 	}
-	s := p.Schema()
-	var v any = s
+	sc := p.Schema()
+	var v any = sc
 	if rest != "" {
-		if t, ok := s.Types[rest]; ok {
+		if t, ok := sc.Types[rest]; ok {
 			v = t
-		} else if r, ok := s.Reads[rest]; ok {
+		} else if r, ok := sc.Reads[rest]; ok {
 			v = r
 		} else {
 			return c.errorf("provider %s has no type or read %s", name, rest)

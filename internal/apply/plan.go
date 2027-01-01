@@ -155,7 +155,7 @@ type Saved struct {
 }
 
 // Fingerprint hashes everything a plan depends on: the rewritten program,
-// the provider schemas, the stage and its state.
+// the provider folders, the stage and its state.
 func Fingerprint(proj *engine.Project, st *state.State) string {
 	h := sha256.New()
 	var names []string
@@ -172,7 +172,7 @@ func Fingerprint(proj *engine.Project, st *state.State) string {
 		h.Write(b)
 	}
 	h.Write(proj.Schema)
-	fmt.Fprintf(h, "\x00%s\x00", proj.Stage)
+	fmt.Fprintf(h, "\x00%s\x00%s\x00", proj.Digest, proj.Stage)
 	h.Write(st.JSON())
 	return hex.EncodeToString(h.Sum(nil))
 }

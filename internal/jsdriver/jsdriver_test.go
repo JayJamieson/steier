@@ -5,130 +5,221 @@ package jsdriver
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
-	"testing/fstest"
-
-	"github.com/JayJamieson/ajar/host"
-	"github.com/JayJamieson/ajar/sandbox"
 
 	"github.com/JayJamieson/steier/internal/leakcheck"
 	"github.com/JayJamieson/steier/internal/provider"
 )
 
-const schema = `{"types":{"kv.Entry":{"props":{"value":{"type":"string","secretOk":true}},"outputs":{"echo":{"type":"string"}}}},
-"reads":{"kv.get":{"args":{"key":{"type":"string"}}}}}`
+const schema = `{"name":"echo","config":{"url":{"type":"string"},"token":{"type":"string","secret":true}},
+"types":{"echo.Thing":{"props":{"value":{"type":"string","secretOk":true}},"outputs":{"echo":{"type":"string"}}}},
+"reads":{"echo.get":{"args":{"what":{"type":"string"}}}}}`
 
-const driverJS = `import * as kv from "app:kv";
-export async function apply({ op, tag, props, prior }) {
-  const echo = await kv.put({ tag, value: props.value });
-  return { physical: tag, outputs: { echo, op, hadPrior: prior !== null } };
+const driverJS = `import { request } from "steier:http";
+import * as fs from "steier:fs";
+
+const auth = (config) => ({ Authorization: { $join: ["Bearer ", config.token] } });
+
+export async function apply({ config, props, tag, prior }) {
+  const r = await request({ method: "POST", url: config.url + "/things", headers: auth(config),
+    query: { tag, v: [props.value, "two"] }, body: { value: props.value, n: 1 } });
+  if (r.status !== 200) throw new Error("status " + r.status);
+  return { physical: tag, outputs: { echo: r.body.echoed, hadPrior: prior !== null, type: r.headers["content-type"] } };
 }
 export async function refresh({ prior }) {
-  return { exists: await kv.has({ tag: prior.physical }), drift: [] };
+  const r = await request({ url: prior.config.url + "/missing", headers: auth(prior.config) });
+  return { exists: r.status !== 404, drift: [] };
 }
-export async function destroy({ prior }) { await kv.del({ tag: prior.physical }); }
-export async function read({ args }) {
-  if (args.key === "boom") throw new TypeError("no such key");
-  return { key: args.key, stage: "x" };
+export async function destroy() {}
+export async function read({ config, args }) {
+  if (args.what === "download") {
+    const r = await request({ url: config.url + "/file", headers: auth(config), response: { file: "out/got.txt" } });
+    return { ...r.body, hash: await fs.sha256("out/got.txt"), stat: await fs.stat("out/got.txt"), none: await fs.stat("nope") };
+  }
+  if (args.what === "upload") {
+    const r = await request({ method: "PUT", url: config.url + "/file", headers: auth(config), body: { file: "in.txt" }, response: "text" });
+    return r.body;
+  }
+  if (args.what === "escape") return await fs.sha256("../outside");
+  if (args.what === "down") return await request({ url: "http://127.0.0.1:1/" });
+  return (await request({ url: config.url + "/text", headers: auth(config), body: { $join: ["k=", config.token] } })).body;
 }
 `
 
-type store struct {
-	mu sync.Mutex
-	m  map[string]string
+type server struct {
+	mu    sync.Mutex
+	seen  []string
+	files map[string]string
 }
 
-func (s *store) modules(ctx context.Context, env provider.Env) ([]sandbox.Installer, error) {
-	type putArgs struct {
-		Tag   string        `json:"tag"`
-		Value provider.Text `json:"value"`
+func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	s.mu.Lock()
+	s.seen = append(s.seen, r.Method+" "+r.URL.String()+" "+r.Header.Get("Authorization")+" "+string(body))
+	s.mu.Unlock()
+	if r.Header.Get("Authorization") != "Bearer hunter2" {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
 	}
-	type tagArgs struct {
-		Tag string `json:"tag"`
+	switch r.URL.Path {
+	case "/things":
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]string{"echoed": "got " + r.URL.Query()["v"][0] + " and " + string(body)})
+	case "/file":
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if r.Method == http.MethodPut {
+			s.files["f"] = string(body)
+			io.WriteString(w, "stored "+string(body))
+			return
+		}
+		io.WriteString(w, "file body\n")
+	case "/text":
+		io.WriteString(w, "you sent "+string(body))
+	default:
+		w.WriteHeader(http.StatusNotFound)
 	}
-	m := host.NewModule("app:kv").
-		Func("put", host.Fn(func(ctx context.Context, a putArgs) (string, error) {
-			v, err := a.Value.Resolve(env.Secrets)
-			if err != nil {
-				return "", err
-			}
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			s.m[a.Tag] = v
-			return env.Secrets.Redact("stored " + v), nil
-		})).
-		Func("has", host.Fn(func(ctx context.Context, a tagArgs) (bool, error) {
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			_, ok := s.m[a.Tag]
-			return ok, nil
-		})).
-		Func("del", host.Fn(func(ctx context.Context, a tagArgs) (struct{}, error) {
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			delete(s.m, a.Tag)
-			return struct{}{}, nil
-		}))
-	return []sandbox.Installer{m}, nil
 }
 
-func TestDriverRoundTrip(t *testing.T) {
+func writeProvider(t *testing.T, dir string) {
+	t.Helper()
+	_ = os.MkdirAll(dir, 0o755)
+	if err := os.WriteFile(filepath.Join(dir, SchemaFile), []byte(schema), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, DriverFile), []byte(driverJS), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFolderProviderOverHTTP(t *testing.T) {
 	leakcheck.Check(t)
 	journals := t.TempDir()
 	t.Setenv(JournalEnv, journals)
-	s := &store{m: map[string]string{}}
-	p, err := New(Config{Name: "kv", Schema: []byte(schema), Source: fstest.MapFS{"driver.js": {Data: []byte(driverJS)}}, Modules: s.modules})
+	srv := &server{files: map[string]string{}}
+	hs := httptest.NewServer(srv)
+	t.Cleanup(hs.Close)
+
+	project := t.TempDir()
+	writeProvider(t, filepath.Join(project, "providers", "echo"))
+	p, err := Load(filepath.Join(project, "providers", "echo"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if p.Schema().Name != "echo" {
+		t.Fatalf("schema name = %q", p.Schema().Name)
 	}
 	ctx := context.Background()
-	env := provider.Env{Project: "p", Stage: "dev", Secrets: provider.StaticSecrets{"pw": "hunter2"}}
+	env := provider.Env{Project: "p", Stage: "dev", Dir: project, Secrets: provider.StaticSecrets{"tok": "hunter2", "pw": "s3cr3t"}}
+	config := json.RawMessage(`{"url":"` + hs.URL + `","token":{"$secret":"secret:tok"}}`)
 	props := json.RawMessage(`{"value":{"$join":["pw=",{"$secret":"secret:pw"}]}}`)
-	res, err := p.Apply(ctx, provider.ApplyRequest{Env: env, Op: provider.Create, Type: "kv.kv.Entry", Key: "kv.kv.Entry:a", Props: props})
+
+	res, err := p.Apply(ctx, provider.ApplyRequest{Env: env, Op: provider.Create, Type: "echo.echo.Thing", Key: "echo.echo.Thing:a", Config: config, Props: props})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Physical != "steier=p/dev/kv.kv.Entry:a" || string(res.Outputs) != `{"echo":"stored pw=***","op":"create","hadPrior":false}` {
-		t.Errorf("apply = %+v %s", res, res.Outputs)
+	want := `{"echo":"got pw=*** and {\"n\":1,\"value\":\"pw=***\"}","hadPrior":false,"type":"application/json"}`
+	if string(res.Outputs) != want {
+		t.Errorf("outputs = %s\nwant      %s", res.Outputs, want)
 	}
-	if s.m[res.Physical] != "pw=hunter2" {
-		t.Errorf("the host module stored %q", s.m[res.Physical])
+	seen := srv.seen[0]
+	if !strings.Contains(seen, "v=pw%3Ds3cr3t&v=two") || !strings.Contains(seen, "Bearer hunter2") || !strings.Contains(seen, `"value":"pw=s3cr3t"`) ||
+		!strings.Contains(seen, "tag=steier%3Dp%2Fdev%2Fecho.echo.Thing%3Aa") {
+		t.Errorf("the server saw %s", seen)
 	}
-	prior := provider.Prior{Physical: res.Physical, Outputs: res.Outputs}
-	if r, err := p.Refresh(ctx, provider.RefreshRequest{Env: env, Prior: prior}); err != nil || !r.Exists {
-		t.Errorf("refresh = %+v, %v", r, err)
+
+	prior := provider.Prior{Physical: res.Physical, Config: config}
+	if r, err := p.Refresh(ctx, provider.RefreshRequest{Env: env, Prior: prior}); err != nil || r.Exists {
+		t.Errorf("a 404 should be returned, not thrown: %+v, %v", r, err)
 	}
-	if err := p.Delete(ctx, provider.DeleteRequest{Env: env, Prior: prior}); err != nil || len(s.m) != 0 {
-		t.Errorf("delete = %v, left %v", err, s.m)
+
+	read := func(what string) (string, error) {
+		v, err := p.Read(ctx, provider.ReadRequest{Env: env, Type: "echo.echo.get", Config: config, Args: json.RawMessage(`{"what":"` + what + `"}`)})
+		return string(v), err
 	}
-	if v, err := p.Read(ctx, provider.ReadRequest{Env: env, Type: "kv.kv.get", Args: json.RawMessage(`{"key":"k"}`)}); err != nil || string(v) != `{"key":"k","stage":"x"}` {
-		t.Errorf("read = %s, %v", v, err)
+	if v, err := read("text"); err != nil || v != `"you sent k=***"` {
+		t.Errorf("text read = %s, %v", v, err)
 	}
-	if _, err := p.Read(ctx, provider.ReadRequest{Env: env, Args: json.RawMessage(`{"key":"boom"}`)}); err == nil || err.Error() != "TypeError: no such key" {
-		t.Errorf("a thrown error = %v", err)
+	wantDL := `{"bytes":10,"file":"out/got.txt","sha256":"94dda0ed4b1c44a08e3ef62b978ddd97258b6e3016696ea645e176730091e885",` +
+		`"hash":"94dda0ed4b1c44a08e3ef62b978ddd97258b6e3016696ea645e176730091e885","stat":{"exists":true,"size":10,"isDir":false},"none":{"exists":false,"size":0,"isDir":false}}`
+	if v, err := read("download"); err != nil || v != wantDL {
+		t.Errorf("download = %s, %v\nwant       %s", v, err, wantDL)
+	}
+	if b, _ := os.ReadFile(filepath.Join(project, "out", "got.txt")); string(b) != "file body\n" {
+		t.Errorf("out/got.txt = %q", b)
+	}
+	_ = os.WriteFile(filepath.Join(project, "in.txt"), []byte("uploaded"), 0o644)
+	if v, err := read("upload"); err != nil || v != `"stored uploaded"` || srv.files["f"] != "uploaded" {
+		t.Errorf("upload = %s, %v, server has %q", v, err, srv.files["f"])
+	}
+	if _, err := read("escape"); err == nil || !strings.Contains(err.Error(), "not a path inside the project") {
+		t.Errorf("a path outside the project = %v", err)
+	}
+	if _, err := read("down"); err == nil || !strings.Contains(err.Error(), "connection refused") {
+		t.Errorf("a network error should reject: %v", err)
 	}
 
 	files, _ := filepath.Glob(filepath.Join(journals, "*.jsonl"))
-	if len(files) != 5 {
+	if len(files) < 7 {
 		t.Errorf("%d journals, want one per call", len(files))
 	}
 	for _, f := range files {
 		b, _ := os.ReadFile(f)
-		if strings.Contains(string(b), "hunter2") {
-			t.Errorf("%s holds the secret's value", f)
+		if strings.Contains(string(b), "hunter2") || strings.Contains(string(b), "s3cr3t") {
+			t.Errorf("%s holds a secret's value", filepath.Base(f))
 		}
 	}
 }
 
-func TestNewChecksTheSchemaAndEntry(t *testing.T) {
-	if _, err := New(Config{Name: "x", Schema: []byte(`{"types":{"a.B":{"props":{"p":{}},"outputs":{}}}}`), Source: fstest.MapFS{"driver.js": {}}}); err == nil {
+func TestUnixSocket(t *testing.T) {
+	leakcheck.Check(t)
+	sock := filepath.Join(t.TempDir(), "api.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := httptest.NewUnstartedServer(&server{files: map[string]string{}})
+	hs.Listener = ln
+	hs.Start()
+	t.Cleanup(hs.Close)
+
+	project := t.TempDir()
+	writeProvider(t, filepath.Join(project, "p"))
+	p, err := Load(filepath.Join(project, "p"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The driver joins config.url with a path; over a socket the host part
+	// of the URL is ignored.
+	src, _ := os.ReadFile(filepath.Join(project, "p", DriverFile))
+	patched := strings.Replace(string(src), `url: config.url + "/text"`, `url: "http://ignored/text", socket: config.url`, 1)
+	_ = os.WriteFile(filepath.Join(project, "p", DriverFile), []byte(patched), 0o644)
+	env := provider.Env{Dir: project, Secrets: provider.StaticSecrets{"tok": "hunter2"}}
+	v, err := p.Read(context.Background(), provider.ReadRequest{Env: env, Config: json.RawMessage(`{"url":"` + sock + `","token":{"$secret":"secret:tok"}}`), Args: json.RawMessage(`{"what":"text"}`)})
+	if err != nil || string(v) != `"you sent k=***"` {
+		t.Errorf("a read over a unix socket = %s, %v", v, err)
+	}
+}
+
+func TestLoadChecksTheFolder(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := Load(dir); err == nil {
+		t.Error("a folder with no schema.json loaded")
+	}
+	_ = os.WriteFile(filepath.Join(dir, SchemaFile), []byte(`{"name":"x","types":{"a.B":{"props":{"p":{}},"outputs":{}}}}`), 0o644)
+	if _, err := Load(dir); err == nil {
 		t.Error("a field with no type passed")
 	}
-	if _, err := New(Config{Name: "x", Schema: []byte(schema), Source: fstest.MapFS{}}); err == nil {
-		t.Error("a missing driver.js passed")
+	_ = os.WriteFile(filepath.Join(dir, SchemaFile), []byte(schema), 0o644)
+	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "driver.js") {
+		t.Errorf("a missing driver.js = %v", err)
 	}
 }

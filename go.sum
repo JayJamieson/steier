@@ -4,8 +4,6 @@ github.com/ebitengine/purego v0.11.3 h1:OB+JLpdm7ioymhyA+6s5kbb/uOuYycAgL8NNTFc5
 github.com/ebitengine/purego v0.11.3/go.mod h1:DCHPP08djqhNSoTfImcnHYQRZmd0qhakvrozqaEYhGQ=
 github.com/hajimehoshi/ekuma v0.6.0 h1:HLn+FesL0xc9/W8BtqMtswapbMa4m20NENODKPA7+XQ=
 github.com/hajimehoshi/ekuma v0.6.0/go.mod h1:+d/DctFCsiyi3JVuntlcLfuO/70OYfOegGFBpnIDMMI=
-github.com/slicervm/sdk v0.0.76 h1:ntf4YB8tIdWsgKv4RfbDmSn1l78QP8SUP2weK3zQ3QY=
-github.com/slicervm/sdk v0.0.76/go.mod h1:9EnMfHQdtdefeJlWuWcz5ahd04YGjKpEpKtSHn44vLw=
 golang.org/x/net v0.65.0 h1:NiZK95UyWpPSIeZVsl5H2z+a8qIkbdgqW0FklA2Bpmw=
 golang.org/x/net v0.65.0/go.mod h1:ZX1VKpGHFtZWlJzoohc4zR6CQMLvEsAdDFWxAOLWRwQ=
 golang.org/x/text v0.45.0 h1:cld7bVBlRl50y3P0xk8sJHwwJGrV9w1Nl2dBJV9SHvs=

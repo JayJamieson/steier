@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-const slicer = steier.provider("slicer", { group: "vm" })
+const slicer = steier.provider("./providers/slicer", { url: "__SOCKET__", token: steier.secret("slicer_token"), group: "vm" })
 const vm = slicer.vm.VM("web", { cpus: 1, ramGb: 1 })
 
 const page = slicer.vm.File("page", {
