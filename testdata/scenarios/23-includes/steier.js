@@ -1,4 +1,4 @@
-// expect (the ideal planner): a boolean cut, since the answer depends on the pending region. Suspected silent wrong answer here.
+// expect: PLAIN CUT at line 4. includes would compare a pending value by identity, so it fails closed.
 const fake = steier.provider("./fake")
 const bucket = fake.s3.Bucket("assets", {})
 if (["us-east-1", "eu-west-1"].includes(bucket.region)) fake.dns.Record("known-region", { name: "k", value: "1" })
