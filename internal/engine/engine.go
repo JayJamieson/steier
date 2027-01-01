@@ -231,6 +231,9 @@ func (e *Engine) runPass(ctx context.Context, proj *Project, assume map[string]b
 	if state == nil {
 		state = json.RawMessage("{}")
 	}
+	if assume == nil {
+		assume = map[string]bool{}
+	}
 	aj, _ := json.Marshal(assume)
 	rj, _ := json.Marshal(lk.Reads)
 	asj, _ := json.Marshal(lk.Assets)

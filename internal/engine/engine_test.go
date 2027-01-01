@@ -80,3 +80,32 @@ func TestLoadNeedsAnEntryFile(t *testing.T) {
 		t.Errorf("Load of an empty dir = %v", err)
 	}
 }
+
+func TestPassWithoutAssumptionsAnswersNothing(t *testing.T) {
+	leakcheck.Check(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	src := `const fake = steier.provider("fake")
+const b = fake.s3.Bucket("b", {})
+if (b.region === "x") fake.dns.Record("r", { name: "r", value: "1" })
+`
+	if err := os.WriteFile(filepath.Join(dir, "steier.js"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rw, err := rewrite.New(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rw.Close()
+	reg := provider.NewRegistry()
+	reg.Register("fake", fakeprovider.New())
+	e := &Engine{Rewriter: rw, Providers: reg}
+	proj, err := e.Load(ctx, dir, "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := e.Pass(ctx, proj, nil, nil, NewLookups())
+	if p.Err != nil || p.Stop == nil || p.Stop.Kind != StopBoolean {
+		t.Errorf("a pass with nil assumptions = %+v, want a boolean cut", p)
+	}
+}
