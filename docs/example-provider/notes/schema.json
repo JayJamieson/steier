@@ -1,0 +1,22 @@
+{
+  "name": "notes",
+  "config": {
+    "url": { "type": "string" },
+    "token": { "type": "string", "secret": true }
+  },
+  "types": {
+    "note.Note": {
+      "props": {
+        "title": { "type": "string" },
+        "body": { "type": "string" }
+      },
+      "outputs": {
+        "id": { "type": "string", "stable": true },
+        "title": { "type": "string", "echo": "title" }
+      }
+    }
+  },
+  "reads": {
+    "note.count": {}
+  }
+}

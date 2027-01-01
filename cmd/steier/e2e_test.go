@@ -5,10 +5,15 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/JayJamieson/steier/internal/slicertest"
@@ -297,3 +302,106 @@ func TestExamples(t *testing.T) {
 
 // exampleSocket is the daemon socket the examples name.
 const exampleSocket = "/home/jay/vm/slicer.sock"
+
+// notesAPI is the small HTTP API the example provider in
+// docs/example-provider/notes manages.
+type notesAPI struct {
+	mu    sync.Mutex
+	next  int
+	notes map[string]map[string]string
+}
+
+func (n *notesAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if r.Header.Get("Authorization") != "Bearer notes-secret" {
+		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+		return
+	}
+	id := strings.TrimPrefix(r.URL.Path, "/notes/")
+	reply := func(status int, v any) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(v)
+	}
+	var in map[string]string
+	_ = json.NewDecoder(r.Body).Decode(&in)
+	switch {
+	case r.Method == "GET" && r.URL.Path == "/notes":
+		out := []map[string]string{}
+		for _, note := range n.notes {
+			if tag := r.URL.Query().Get("tag"); tag == "" || note["tag"] == tag {
+				out = append(out, note)
+			}
+		}
+		reply(200, out)
+	case r.Method == "POST" && r.URL.Path == "/notes":
+		n.next++
+		in["id"] = fmt.Sprintf("n%d", n.next)
+		n.notes[in["id"]] = in
+		reply(201, in)
+	case r.Method == "PUT" && n.notes[id] != nil:
+		in["id"] = id
+		n.notes[id] = in
+		reply(200, in)
+	case r.Method == "DELETE" && n.notes[id] != nil:
+		delete(n.notes, id)
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		reply(404, map[string]string{"error": "no such note"})
+	}
+}
+
+// held returns a copy of the notes.
+func (n *notesAPI) held() map[string]map[string]string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	out := map[string]map[string]string{}
+	for id, note := range n.notes {
+		out[id] = maps.Clone(note)
+	}
+	return out
+}
+
+func (n *notesAPI) edit(id, body string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.notes[id]["body"] = body
+}
+
+func TestExampleProvider(t *testing.T) {
+	api := &notesAPI{notes: map[string]map[string]string{}}
+	srv := httptest.NewServer(api)
+	t.Cleanup(srv.Close)
+	e := &e2e{t: t, bin: buildSteier(t), dir: filepath.Join(t.TempDir(), "notes"), journals: t.TempDir()}
+	e.want(0, []string{"init"}, "initialized project notes")
+	if err := os.CopyFS(filepath.Join(e.dir, "providers", "notes"), os.DirFS(filepath.Join("..", "..", "docs", "example-provider", "notes"))); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.run("notes-secret\n", "secret", "set", "notes_token"); r.code != 0 {
+		t.Fatalf("secret set: %+v", r)
+	}
+	program := `const notes = steier.provider("./providers/notes", { url: "` + srv.URL + `", token: steier.secret("notes_token") })
+const welcome = notes.note.Note("welcome", { title: "Welcome", body: "hello" })
+notes.note.Note("next", { title: "Next", body: "after " + welcome.id })
+export const count = notes.note.count()
+`
+	e.write("steier.js", program)
+	e.want(0, []string{"plan"}, "+   notes.note.Note:welcome", "+   notes.note.Note:next", "2 change(s)")
+	e.want(0, []string{"apply", "--yes"}, "converged")
+	if n := api.held()["n2"]; n["body"] != "after n1" || n["tag"] != "steier=notes/dev/notes.note.Note:next" {
+		t.Fatalf("the API holds %v", api.held())
+	}
+	e.want(0, []string{"apply"}, "converged in 1 round(s)")
+	e.write("steier.js", strings.Replace(program, `body: "hello"`, `body: "hi"`, 1))
+	e.want(0, []string{"apply"}, "~   notes.note.Note:welcome  done")
+	api.edit("n1", "edited by hand")
+	e.want(2, []string{"refresh", "--check"}, "body changed outside steier")
+	e.want(0, []string{"destroy", "--yes"}, "destroyed")
+	if held := api.held(); len(held) != 0 {
+		t.Fatalf("destroy left %v", held)
+	}
+	if strings.Contains(e.seen.String(), "notes-secret") {
+		t.Fatal("the token reached the output")
+	}
+}
