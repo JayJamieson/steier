@@ -1,0 +1,261 @@
+// SPDX-License-Identifier: MIT
+
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/JayJamieson/steier/internal/state"
+)
+
+// e2e drives the built steier binary in a project directory, with the Slicer
+// fake as the backend.
+type e2e struct {
+	t        *testing.T
+	bin      string
+	dir      string
+	journals string
+	seen     bytes.Buffer // every byte any command printed
+}
+
+type result struct {
+	code   int
+	stdout string
+	stderr string
+}
+
+func buildSteier(t *testing.T) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "steier")
+	out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput()
+	if err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	return bin
+}
+
+func (e *e2e) run(stdin string, args ...string) result {
+	e.t.Helper()
+	cmd := exec.Command(e.bin, append(args, "--dir", e.dir)...)
+	cmd.Env = append(os.Environ(), "SLICER_URL=fake", "STEIER_JOURNAL_DIR="+e.journals)
+	cmd.Stdin = strings.NewReader(stdin)
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	err := cmd.Run()
+	code := 0
+	if ee, ok := err.(*exec.ExitError); ok {
+		code = ee.ExitCode()
+	} else if err != nil {
+		e.t.Fatal(err)
+	}
+	e.seen.Write(out.Bytes())
+	e.seen.Write(errb.Bytes())
+	return result{code, out.String(), errb.String()}
+}
+
+// want runs a command and checks its exit code and that its output holds
+// every fragment.
+func (e *e2e) want(code int, args []string, fragments ...string) result {
+	e.t.Helper()
+	r := e.run("", args...)
+	if r.code != code {
+		e.t.Fatalf("steier %s: exit %d, want %d\nstdout:\n%s\nstderr:\n%s", strings.Join(args, " "), r.code, code, r.stdout, r.stderr)
+	}
+	for _, f := range fragments {
+		if !strings.Contains(r.stdout+r.stderr, f) {
+			e.t.Fatalf("steier %s: output lacks %q\nstdout:\n%s\nstderr:\n%s", strings.Join(args, " "), f, r.stdout, r.stderr)
+		}
+	}
+	return r
+}
+
+func (e *e2e) write(name, content string) {
+	e.t.Helper()
+	p := filepath.Join(e.dir, name)
+	_ = os.MkdirAll(filepath.Dir(p), 0o755)
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *e2e) read(name string) string {
+	b, _ := os.ReadFile(filepath.Join(e.dir, name))
+	return string(b)
+}
+
+func fixture(t *testing.T, name string) string {
+	b, err := os.ReadFile(filepath.Join("testdata", "e2e", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func (e *e2e) rows() map[string]json.RawMessage {
+	var st struct {
+		Rows map[string]json.RawMessage `json:"rows"`
+	}
+	_ = json.Unmarshal([]byte(e.read(".steier/stages/dev/state.json")), &st)
+	return st.Rows
+}
+
+// fakeVMs reads the Slicer fake's VMs, which stand in for the live world.
+func (e *e2e) fakeVMs() map[string]struct {
+	Files map[string]string `json:"files"`
+} {
+	var f struct {
+		VMs map[string]struct {
+			Files map[string]string `json:"files"`
+		} `json:"vms"`
+	}
+	_ = json.Unmarshal([]byte(e.read(".steier/slicer-fake.json")), &f)
+	return f.VMs
+}
+
+func TestEndToEnd(t *testing.T) {
+	e := &e2e{t: t, bin: buildSteier(t), dir: filepath.Join(t.TempDir(), "web"), journals: t.TempDir()}
+
+	e.want(0, []string{"init"}, "initialized project web", "stage dev")
+	if !strings.Contains(e.read(".gitignore"), ".steier/") || !strings.Contains(e.read("steier.json"), `"name": "web"`) {
+		t.Fatal("init did not write .gitignore and steier.json")
+	}
+	e.want(0, []string{"plan"}, "+   slicer.vm.VM:hello", "2 change(s)")
+	e.want(1, []string{"init"}, "already a steier project")
+
+	program := fixture(t, "steier.js")
+	e.write("steier.js", program)
+	e.write("files/index.html", fixture(t, "files/index.html"))
+
+	r := e.want(0, []string{"apply", "--yes"}, "converged", "+   slicer.vm.VM:web  done", "+   slicer.vm.Download:copy  done")
+	if n := len(e.rows()); n != 4 {
+		t.Fatalf("state has %d rows after the first apply, want 4:\n%s", n, r.stdout)
+	}
+	if got := e.read("out/index.html"); got != "<h1>v1</h1>\n" {
+		t.Fatalf("out/index.html = %q", got)
+	}
+
+	r = e.want(0, []string{"apply"}, "converged in 1 round(s)")
+	if strings.Contains(r.stdout, "done") {
+		t.Fatalf("a second apply changed something:\n%s", r.stdout)
+	}
+
+	e.write("files/index.html", "<h1>v2</h1>\n")
+	e.want(0, []string{"plan"}, "~   slicer.vm.File:page")
+	e.want(0, []string{"apply"}, "~   slicer.vm.File:page  done", "~   slicer.vm.Download:copy  done")
+	if got := e.read("out/index.html"); got != "<h1>v2</h1>\n" {
+		t.Fatalf("the edited asset did not propagate: out/index.html = %q", got)
+	}
+
+	e.want(0, []string{"refresh", "--check"}, "clean")
+	fake := e.read(".steier/slicer-fake.json")
+	tampered := strings.Replace(fake, `"/etc/web.env": "IP=`, `"/etc/web.env": "tampered IP=`, 1)
+	if tampered == fake {
+		t.Fatalf("the fake holds no /etc/web.env:\n%s", fake)
+	}
+	e.write(".steier/slicer-fake.json", tampered)
+	e.want(2, []string{"refresh", "--check"}, "~   slicer.vm.File:env  drift")
+	e.want(0, []string{"refresh", "--write"}, "recorded in the state")
+	e.want(0, []string{"status"}, "drifted", "steier apply repairs the 1 drifted")
+	e.want(0, []string{"apply"}, "~   slicer.vm.File:env  done")
+	e.want(0, []string{"refresh", "--check"}, "clean")
+
+	// A saved plan applies exactly what it showed.
+	planFile := filepath.Join(e.dir, "plan.json")
+	e.write("steier.js", program+fixture(t, "cut.js"))
+	e.want(0, []string{"plan", "--out", planFile}, "+   slicer.vm.VM:other", "cut at steier.js:", "saved to")
+	e.write("steier.js", program)
+	e.want(1, []string{"apply", "--plan", planFile}, "E_PLAN_STALE")
+	e.write("steier.js", program+fixture(t, "cut.js"))
+	e.want(3, []string{"apply", "--plan", planFile}, "+   slicer.vm.VM:other  done", "incomplete: create slicer.vm.File:octet was not in the approved plan", "+   slicer.vm.File:octet")
+	e.want(0, []string{"plan", "--out", planFile}, "+   slicer.vm.File:octet", "1 change(s)")
+	e.want(0, []string{"apply", "--plan", planFile}, "+   slicer.vm.File:octet  done", "converged")
+
+	// A secret reaches the VM and nothing else.
+	const secret = "e2e-s3cret-value"
+	if r := e.run(secret+"\n", "secret", "set", "api_token"); r.code != 0 {
+		t.Fatalf("secret set: %+v", r)
+	}
+	e.write("steier.js", program+fixture(t, "cut.js")+fixture(t, "secret.js"))
+	e.want(0, []string{"apply"}, "+   slicer.vm.File:token  done", `"echoed":"TOKEN=***\n"`)
+	found := false
+	for _, vm := range e.fakeVMs() {
+		found = found || vm.Files["/etc/token"] == "TOKEN="+secret+"\n"
+	}
+	if !found {
+		t.Fatal("the secret did not reach the VM")
+	}
+	journals, _ := filepath.Glob(filepath.Join(e.journals, "*.jsonl"))
+	if len(journals) == 0 {
+		t.Fatal("STEIER_JOURNAL_DIR got no journals")
+	}
+	places := map[string]string{"state": e.read(".steier/stages/dev/state.json"), "output": e.seen.String()}
+	for _, j := range journals {
+		b, _ := os.ReadFile(j)
+		places[filepath.Base(j)] = string(b)
+	}
+	for where, text := range places {
+		if strings.Contains(text, secret) {
+			t.Errorf("the secret's value is in %s", where)
+		}
+	}
+
+	e.want(0, []string{"stage", "new", "prod"}, "created stage prod")
+	e.want(0, []string{"stage", "ls"}, "dev\nprod\n")
+	e.want(0, []string{"status", "--stage", "prod"}, "0 resource(s)")
+	e.want(1, []string{"plan", "--stage", "nope"}, "has no stage nope")
+	e.want(1, []string{"stage", "rm", "dev"}, "holds 8 resource(s)")
+	e.want(0, []string{"stage", "rm", "prod"}, "removed stage prod")
+
+	ws, err := state.Open(e.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev, _ := ws.Stage("dev")
+	lock, err := dev.Lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.want(1, []string{"apply", "--yes"}, "stage dev is in use by process")
+	e.want(1, []string{"destroy", "--yes"}, "in use")
+	e.want(0, []string{"abort"}, "asked the run on stage dev to stop")
+	if !lock.AbortRequested() {
+		t.Error("abort did not reach the lock holder")
+	}
+	lock.Close()
+	e.want(1, []string{"abort"}, "nothing to abort")
+
+	var js struct {
+		Plan struct {
+			Changes []any `json:"changes"`
+		} `json:"plan"`
+	}
+	if r := e.want(0, []string{"plan", "--json"}); json.Unmarshal([]byte(r.stdout), &js) != nil || js.Plan.Changes == nil {
+		t.Errorf("plan --json printed:\n%s", r.stdout)
+	}
+
+	e.want(0, []string{"destroy", "--yes"}, "-   slicer.vm.VM:web  done", "destroyed")
+	if n := len(e.rows()); n != 0 {
+		t.Errorf("state holds %d rows after destroy", n)
+	}
+	if n := len(e.fakeVMs()); n != 0 {
+		t.Errorf("%d VMs live after destroy", n)
+	}
+}
+
+func TestCommandLine(t *testing.T) {
+	e := &e2e{t: t, bin: buildSteier(t), dir: t.TempDir(), journals: t.TempDir()}
+	e.want(0, []string{"--help"}, "usage: steier <command>", "refresh [--check] [--write]")
+	e.want(0, []string{"--version"}, "steier ")
+	e.want(2, []string{"frobnicate"}, "unknown command")
+	e.want(1, []string{"plan"}, "not a steier project", "steier init")
+	e.want(0, []string{"reference"}, "steier.provider")
+	e.want(0, []string{"schema"}, "slicer", "type  slicer.vm.VM", "read  slicer.groups.getGroup")
+	e.want(0, []string{"schema", "slicer.vm.File"}, `"secretOk": true`)
+	e.want(1, []string{"schema", "nope"}, "no provider nope")
+}
