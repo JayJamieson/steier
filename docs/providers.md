@@ -1,0 +1,173 @@
+# Writing a provider
+
+A provider is a folder with two files:
+
+```text
+providers/notes/
+  schema.json   what the provider offers: its name, config, types and reads
+  driver.js     an ES module that does the work
+```
+
+A program loads it by path:
+
+```js
+const notes = steier.provider("./providers/notes", { url: "https://notes.example", token: steier.secret("notes_token") })
+notes.note.Note("welcome", { title: "Welcome", body: "hello" })
+```
+
+The path is a string literal relative to the file that calls `steier.provider`, and starts with `./` or `../`. steier reads every such literal before it runs the program, opens each folder once, and names the provider by the `name` in its `schema.json`. steier does not fetch providers from URLs and keeps no lock file: a provider is whatever is in the folder. A saved plan records a digest of every file in the folder, so `apply --plan` refuses the plan if a provider changed since (`E_PLAN_STALE`).
+
+The state records each provider's folder, so `destroy` and `refresh` still reach a provider the program no longer names. Keep the folder until its resources are gone.
+
+`docs/example-provider/notes` is a complete provider for a small notes API, and `TestExampleProvider` in `cmd/steier/e2e_test.go` applies it against a test server. `providers/slicer` is a larger one.
+
+## schema.json
+
+```json
+{
+  "name": "notes",
+  "config": {
+    "url": { "type": "string" },
+    "token": { "type": "string", "secret": true }
+  },
+  "types": {
+    "note.Note": {
+      "props": {
+        "title": { "type": "string" },
+        "body": { "type": "string" }
+      },
+      "outputs": {
+        "id": { "type": "string", "stable": true },
+        "title": { "type": "string", "echo": "title" }
+      }
+    }
+  },
+  "reads": {
+    "note.count": {}
+  }
+}
+```
+
+- `name` matches `^[a-z][a-z0-9_]*$`. It is the first part of every type, read and resource key: `notes.note.Note`, `notes.note.Note:welcome`.
+- Type and read names have two parts, `<service>.<Name>`, because a program reaches them as `notes.note.Note(...)`.
+- Each field has a `type`: `string`, `number`, `boolean`, `list`, `map` or `object`.
+
+The flags on a field are:
+
+| Flag | On | Meaning |
+| --- | --- | --- |
+| `replace` | props | A change to this prop deletes the resource and creates it again. |
+| `secret` | props, config | The field takes a secret handle and refuses a literal (`E_SECRET_LITERAL`). |
+| `secretOk` | props, config | The field may hold a secret handle, alone or joined with text. Any other field refuses one (`E_SECRET_LEAK`). |
+| `echo` | outputs | The output equals the named string prop, so the planner knows it before apply. |
+| `stable` | outputs | An update leaves the output unchanged, so it stays known while its resource updates. |
+| `of` | list outputs | The element's field, so a program can index a list that is not known yet. |
+| `fields` | object outputs | The members, so a program can read a member of an object that is not known yet. |
+
+Outputs that are neither `echo` nor known from the state are pending until apply, and the planner treats them as described in `docs/how-it-works.md`.
+
+## driver.js
+
+The driver exports four async functions. Each takes one object:
+
+```js
+export async function apply({ op, type, key, tag, project, stage, config, props, prior }) {
+  return { physical, outputs }
+}
+export async function refresh({ type, key, tag, project, stage, prior }) {
+  return { exists, drift, outputs }
+}
+export async function destroy({ type, key, tag, project, stage, prior }) {}
+export async function read({ type, project, stage, config, args }) {
+  return anyJSONValue
+}
+```
+
+- `type` is the full type name, such as `notes.note.Note`, and `key` the resource key.
+- `op` is `"create"` or `"update"`. A replace is a `destroy` followed by an `apply` with `"create"`.
+- `prior` is `{ physical, config, props, outputs }` as the state recorded it, and `null` for a create. `refresh` and `destroy` get the config from `prior.config`, because the program may no longer declare the resource.
+- `physical` is the provider's own ID for the thing, such as a hostname. steier stores it and passes it back in `prior`.
+- `outputs` must hold every output in the schema.
+- `refresh` returns `exists: false` when the thing is gone. `drift` is a list of human-readable differences, empty when the thing matches. `refresh --write` records a drifted row's returned `outputs` and marks it, so the next apply updates it.
+- `destroy` is named for JavaScript, where `delete` is reserved.
+- A thrown `Error` fails the call with its message. Set its `name` to an `E_` code, such as `E_NOT_FOUND`, and steier reports that code.
+
+The driver may import other modules in its folder and nothing outside it. Each call runs in a new ajar sandbox that is closed before the call returns, so a driver keeps no state between calls. The sandbox has ajar's core platform (`console`, `URL`, `TextEncoder`, timers, `crypto.getRandomValues` and the like), `steier:http` and `steier:fs`. It has no other network or file access. A call may run for up to 20 minutes.
+
+## Idempotency
+
+steier may run any call again after a crash or an interrupted run, so write each one to be safe to repeat.
+
+- **Adopt by tag.** `tag` is `steier=<project>/<stage>/<key>` and is the same on every run. Attach it to what you create, and on a create look for a thing that already has it before making a new one. A run that died after creating a thing but before saving the state then finds it instead of making a second.
+- **A delete of something already gone succeeds.** Treat 404 as done.
+- **Observe before undoing.** If undoing needs something that may be gone, such as running a command on a VM that was deleted, check first and do nothing when it is.
+
+## Secrets
+
+A program passes a secret as a handle, `{ "$secret": "secret:<name>" }`, or joins one with text as `{ "$join": ["Bearer ", { "$secret": "secret:<name>" }] }`. Config and props reach the driver with handles in place, and the driver passes them on to `steier:http`, which resolves them in Go at the moment it sends the request. A secret's value never enters the driver's JavaScript, the state file or a journal. Everything steier returns to the driver has every secret value steier knows replaced with `***`.
+
+Build a header from a handle with `$join`:
+
+```js
+const auth = { Authorization: { $join: ["Bearer ", config.token] } }
+```
+
+## steier:http
+
+```js
+import { request } from "steier:http"
+
+const { status, headers, body } = await request({
+  method: "POST",                // default "GET"
+  url: "https://api.example/v1/things",
+  socket: "/run/daemon.sock",    // optional: dial this unix socket; the URL's host is then ignored
+  query: { tag, ids: ["a", "b"] },
+  headers: { Authorization: { $join: ["Bearer ", config.token] } },
+  body: { name: "web" },
+  response: "json",
+  timeout: 60_000,               // milliseconds, default 10 minutes
+})
+```
+
+Any string in `url`, `query` values, `headers` values and `body` may be a secret handle or a `$join`, resolved in Go at send time. A relative `socket` path is relative to the project directory.
+
+`body` is one of:
+
+| Value | Sent as |
+| --- | --- |
+| absent or `null` | no body |
+| a string, a handle or a `$join` | `text/plain; charset=utf-8` |
+| `{ file: "path" }` | the project file's bytes, `application/octet-stream` |
+| `{ base64: "..." }` | the decoded bytes, `application/octet-stream` |
+| any other JSON value | `application/json`, with every handle in it resolved |
+
+`response` is one of:
+
+| Value | `body` in the result |
+| --- | --- |
+| absent | parsed JSON when the response's content type contains `json`, otherwise text |
+| `"json"` | parsed JSON, or the text when it does not parse |
+| `"text"` | the text |
+| `"bytes"` | the bytes, base64-encoded |
+| `{ file: "path" }` | a 2xx body is written to the project file, and `body` is `{ file, bytes, sha256 }`. Any other status gives the text. |
+
+Every status comes back in `status`, so check it: a 404 or a 500 does not throw. A failure to send, such as a refused connection, a timeout or a path outside the project, throws a `HostError` with code `E_HTTP`. Header names in `headers` are lowercase. Secret values are replaced with `***` in the headers, the text, every string in parsed JSON, and the decoded bytes, but not in a body written to a file.
+
+`Content-Type` follows the body, and a `Content-Type` in `headers` overrides it. Each request uses its own connection, so nothing outlives the driver call.
+
+## steier:fs
+
+```js
+import * as fs from "steier:fs"
+
+await fs.sha256("out/page.html")  // the file's SHA-256, in hex
+await fs.stat("out/page.html")    // { exists, size, isDir }, or { exists: false }
+```
+
+Paths are relative to the project directory and must stay inside it. Other failures throw a `HostError` with code `E_FS`. Drivers write files only through `request`'s `response: { file }`.
+
+## Checking a provider
+
+- `steier schema` lists the providers the program names, with their folders, types and reads. `steier schema notes.note.Note` prints one type. The list comes from reading the `steier.provider` literals, without running the program.
+- With `STEIER_JOURNAL_DIR` set, each driver call writes an ajar journal of everything that crossed into and out of its sandbox. Search it for a secret's value to check that the driver never sees one.
+- To test a provider, start a fake of its API with Go's `httptest` and apply a program against it, as `TestExampleProvider` does.

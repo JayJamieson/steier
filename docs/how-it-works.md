@@ -1,0 +1,120 @@
+# How steier works
+
+## The pieces
+
+```text
+ steier.js                       providers/slicer/                   Slicer daemon
+ (what should exist)             schema.json                         (unix socket)
+        │                        driver.js   (async JS)                    ▲
+        │ read once                    │                                   │
+        ▼                              │                                   │
+ ┌─────────────────────┐               │                                   │
+ │ rewriter sandbox    │               │                                   │
+ │ acorn + rewrite.js  │               │                                   │
+ │ if (x)  → __d.test  │               │                                   │
+ │ a === b → __d.op    │               │                                   │
+ │ `${x}`  → __d.tpl   │               │                                   │
+ │ steier.provider(p)  │── literal ────┤ folders opened once               │
+ │   → __d.provider    │   paths       │                                   │
+ └─────────┬───────────┘               │                                   │
+           │ rewritten files, in memory│                                   │
+           ▼                           ▼                                   │
+ ┌──────────────────────────┐   ┌──────────────────────────────┐          │
+ │ plan sandbox (per pass)  │   │ driver sandbox (per call)    │          │
+ │ prelude.js:              │   │ driver.js                    │          │
+ │  steier.provider(...)    │   │   import "steier:http" ──────┼── Go ────┘
+ │  pending values = Proxy  │   │   import "steier:fs"         │   resolves secrets,
+ │  __d helpers decide      │   │   (one promise per request)  │   redacts responses
+ │  cuts end the pass       │   └──────────────▲───────────────┘
+ └─────────┬────────────────┘                  │
+           │ declarations, cuts, reads         │ apply / refresh / destroy / read
+           ▼                                   │
+ ┌─────────────────────────────────────────────┴──┐
+ │ Go engine (internal/engine, internal/apply)    │
+ │  plan:  run passes, serve reads, previews      │
+ │  apply: run ready changes in parallel, save    │
+ │  state: .steier/stages/<stage>/state.json,     │
+ │         written after each operation           │
+ └────────────────────────────────────────────────┘
+```
+
+The engine talks to providers through one Go interface, `internal/provider.Provider`. Its only production implementation is `internal/jsdriver`, which runs a provider folder. Tests use a small Go implementation, `internal/fakeprovider`, through the same interface.
+
+## One pass of the program
+
+```text
+ state.json ──► prelude: each output is KNOWN (from state, with provenance)
+                           or PENDING (a Proxy that remembers its resource)
+
+ const web = slicer.vm.VM("web", {...})      → declare: action create | same | update | replace
+ content: `WEB_URL=http://${web.ip}/`        → __d.tpl makes {"$join": ["WEB_URL=http://", {"$pending": "…web.ip"}, "/"]}
+ if (web.ip === "x") ...                     → __d.test on a pending value → BOOLEAN CUT → rerun with true and false (previews)
+ web.ip.slice(0, 3)                          → Proxy trap → PLAIN CUT, the pass ends at that line
+ slicer.groups.getGroup({ name })            → READ CUT → Go runs the read off the owner goroutine, caches it, reruns
+ steier.asset("files/index.html")            → ASSET CUT → Go hashes the file off the owner goroutine, caches it, reruns
+```
+
+A cut is a Go host function that panics. ajar poisons that pass's sandbox, so no `try`/`catch` in the program can swallow it.
+
+## apply is a loop over the same program
+
+For `examples/lab`:
+
+```text
+ round 1  pass: VM web, VM client are ready; everything else holds $pending      → create 2 VMs (parallel), save
+ round 2  pass: hostnames and IPs now KNOWN from state → nginx Exec, env File ready → run, save
+ round 3  pass: index.html File ready (dependsOn nginx)                           → copy in, save
+ round 4  pass: probe Exec ready (trigger = page sha256)                          → curl web from client, save
+ round 5  pass: Download ready (trigger = probe stdout)                           → copy out to out/probe.html, save
+ round 6  pass: every declaration is "same" and the pass is complete              → delete orphans, converged
+```
+
+A change is ready when its props hold no `$pending` and none of its dependencies changes in the same round. Running apply again finds everything "same" and does nothing. A VM lost from the state is found again by its `steier=<project>/<stage>/<key>` tag.
+
+## Keeping apply honest
+
+```text
+ plan --out p.json    fingerprint = sha256(rewritten source + provider schemas + provider folder digest + stage + state)
+                      branches    = one set of (key → action) per preview path
+ apply --plan p.json  fingerprint differs                        → E_PLAN_STALE, exit 1
+                      a round's changes fit no approved branch   → incomplete, exit 3, prints the next plan
+                      (an approved replace also permits an update)
+```
+
+At a terminal, `apply` without `--plan` shows the plan, asks, and then holds the run to what it showed in the same way.
+
+## Generations: a recreated thing reaches what depends on it
+
+```text
+ row.gen        bumps on create or replace, stays on update
+ row.depGens    each dependency's gen when this row was applied
+
+ client VM replaced, Slicer reuses hostname vm-2  → client-env props are byte-identical
+ but depGens["slicer.vm.VM:client"] ≠ client.gen  → "same" becomes "update", the file is rewritten
+```
+
+## Drift
+
+```text
+ refresh           driver.refresh per row: VM by tag, File by sha256 on the VM, Exec/Download by VM existence
+                   =  clean    ~  drift (row.drifted with --write → next plan updates it)    !  gone (--write drops the row)
+ refresh --check   exit 0 clean, 1 a refresh failed, 2 drift or gone
+ refresh --write   then apply converges: gone things are recreated, their dependents follow through generations
+```
+
+## Secrets never enter a JavaScript VM
+
+```text
+ program   steier.secret("api_token")            → a handle: {"$secret": "secret:api_token"}
+ state     props and config keep the handle      → no value on disk
+ driver    passes the handle to steier:http      → no value in the driver VM (checked with ajar's journal)
+ Go        provider.Text decodes string | handle | $join, reads STEIER_SECRET_API_TOKEN or the stage's
+           secrets.json, and puts the value in the request it sends. Everything returned to JavaScript
+           has every known secret value replaced with ***.
+```
+
+A program cannot branch on a secret (`E_SECRET_BRANCH`), compute with one (`E_SECRET_OP`), or pass one to a field the schema does not mark `secret` or `secretOk` (`E_SECRET_LEAK`).
+
+## Stages and locks
+
+Each stage has its own directory under `.steier/stages/<stage>/` with `state.json`, `secrets.json` (mode 0600) and a lock file. A command that changes a stage takes an exclusive `flock` on the lock file and refuses to start while another process holds it. `steier abort` asks the holder to stop after its current operation.
