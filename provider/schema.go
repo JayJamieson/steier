@@ -1,0 +1,184 @@
+// SPDX-License-Identifier: MIT
+
+package provider
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+)
+
+// Schema is what a provider offers a program. Type and read names are
+// relative to the provider, such as "vm.VM", and a program reaches them as
+// steier.provider("slicer").vm.VM(...), whose full name is "slicer.vm.VM".
+//
+// It encodes as the schema.json a JavaScript provider ships:
+//
+//	{
+//	  "config": { "group": { "type": "string" } },
+//	  "types": { "vm.VM": { "props": {...}, "outputs": {...} } },
+//	  "reads": { "groups.getGroup": { "args": {...} } }
+//	}
+type Schema struct {
+	Config Fields          `json:"config,omitempty"`
+	Types  map[string]Type `json:"types"`
+	Reads  map[string]Read `json:"reads,omitempty"`
+}
+
+// Type is one resource type.
+type Type struct {
+	Props   Fields `json:"props"`
+	Outputs Fields `json:"outputs"`
+}
+
+// Read is one read. Its result is whatever JSON Provider.Read returns.
+type Read struct {
+	Args Fields `json:"args,omitempty"`
+}
+
+// Kind is a field's value type.
+type Kind string
+
+const (
+	String  Kind = "string"
+	Number  Kind = "number"
+	Boolean Kind = "boolean"
+	List    Kind = "list"
+	Map     Kind = "map"
+	Object  Kind = "object"
+)
+
+// Field describes one prop, output, config key or read argument. The flags
+// other than Type apply only where their comment says.
+type Field struct {
+	Name string `json:"-"`
+	Type Kind   `json:"type"`
+	// Replace (props): a change to this prop recreates the resource.
+	Replace bool `json:"replace,omitempty"`
+	// Secret (props): the prop takes a secret handle and refuses a literal.
+	Secret bool `json:"secret,omitempty"`
+	// SecretOK (props): the prop may hold a secret handle, alone or joined
+	// with text. Decode it into Text. Any other prop refuses one.
+	SecretOK bool `json:"secretOk,omitempty"`
+	// Echo (outputs): the output equals the named string prop, so it is
+	// known at plan time.
+	Echo string `json:"echo,omitempty"`
+	// Stable (outputs): an update leaves the output unchanged, so it stays
+	// known while its resource is updated.
+	Stable bool `json:"stable,omitempty"`
+	// Of (list outputs): the type of each element, so a program can index
+	// into a list that is not known yet.
+	Of *Field `json:"of,omitempty"`
+	// Fields (object outputs): the object's members, so a program can read
+	// a member of an object that is not known yet.
+	Fields Fields `json:"fields,omitempty"`
+}
+
+// Fields is an ordered set of named fields. It encodes as a JSON object in
+// order, because the planner lists names in the order the schema gives them.
+type Fields []Field
+
+// Get returns the field named name.
+func (fs Fields) Get(name string) (Field, bool) {
+	for _, f := range fs {
+		if f.Name == name {
+			return f, true
+		}
+	}
+	return Field{}, false
+}
+
+func (fs Fields) MarshalJSON() ([]byte, error) {
+	var b bytes.Buffer
+	b.WriteByte('{')
+	for i, f := range fs {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		k, _ := json.Marshal(f.Name)
+		v, err := json.Marshal(f)
+		if err != nil {
+			return nil, err
+		}
+		b.Write(k)
+		b.WriteByte(':')
+		b.Write(v)
+	}
+	b.WriteByte('}')
+	return b.Bytes(), nil
+}
+
+func (fs *Fields) UnmarshalJSON(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return fmt.Errorf("schema: fields must be a JSON object")
+	}
+	out := Fields{}
+	seen := map[string]bool{}
+	for dec.More() {
+		t, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		name := t.(string)
+		if seen[name] {
+			return fmt.Errorf("schema: field %s is listed twice", name)
+		}
+		seen[name] = true
+		var f Field
+		if err := dec.Decode(&f); err != nil {
+			return fmt.Errorf("schema: field %s: %w", name, err)
+		}
+		f.Name = name
+		out = append(out, f)
+	}
+	*fs = out
+	return nil
+}
+
+// ParseSchema decodes a schema.json and checks that it is well formed.
+func ParseSchema(data []byte) (Schema, error) {
+	var s Schema
+	if err := json.Unmarshal(data, &s); err != nil {
+		return Schema{}, err
+	}
+	return s, s.Check()
+}
+
+// Check reports the first problem with the schema: a field with no type, or
+// an echo that names no string prop.
+func (s Schema) Check() error {
+	check := func(where string, fs Fields) error {
+		for _, f := range fs {
+			if f.Type == "" {
+				return fmt.Errorf("schema: %s.%s has no type", where, f.Name)
+			}
+		}
+		return nil
+	}
+	if err := check("config", s.Config); err != nil {
+		return err
+	}
+	for name, t := range s.Types {
+		if err := check(name+".props", t.Props); err != nil {
+			return err
+		}
+		if err := check(name+".outputs", t.Outputs); err != nil {
+			return err
+		}
+		for _, o := range t.Outputs {
+			if o.Echo == "" {
+				continue
+			}
+			if p, ok := t.Props.Get(o.Echo); !ok || p.Type != String {
+				return fmt.Errorf("schema: %s output %s echoes %s, which is not a string prop", name, o.Name, o.Echo)
+			}
+		}
+	}
+	for name, r := range s.Reads {
+		if err := check(name+".args", r.Args); err != nil {
+			return err
+		}
+	}
+	return nil
+}

@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: MIT
+
+package provider
+
+import (
+	"encoding/json"
+	"testing"
+)
+
+func TestTextResolvesHandlesOnlyInGo(t *testing.T) {
+	var v struct {
+		Cmd Text `json:"cmd"`
+	}
+	in := `{"cmd":{"$join":["psql postgres://app:",{"$secret":"secret:db"},"@db/", 5432]}}`
+	if err := json.Unmarshal([]byte(in), &v); err != nil {
+		t.Fatal(err)
+	}
+	if !v.Cmd.HasSecret() {
+		t.Error("HasSecret = false for a join holding a handle")
+	}
+	back, _ := json.Marshal(v.Cmd)
+	if want := `{"$join":["psql postgres://app:",{"$secret":"secret:db"},"@db/","5432"]}`; string(back) != want {
+		t.Errorf("encoding a Text wrote %s, want the handles back: %s", back, want)
+	}
+	secrets := StaticSecrets{"db": "hunter2"}
+	got, err := v.Cmd.Resolve(secrets)
+	if err != nil || got != "psql postgres://app:hunter2@db/5432" {
+		t.Errorf("Resolve = %q, %v", got, err)
+	}
+	if _, err := v.Cmd.Resolve(StaticSecrets{}); Code(err) != "E_SECRET_MISSING" {
+		t.Errorf("a missing secret should fail with E_SECRET_MISSING, got %v", err)
+	}
+	if r := secrets.Redact("echo hunter2 done"); r != "echo *** done" {
+		t.Errorf("Redact = %q", r)
+	}
+}
+
+func TestTextRefusesPending(t *testing.T) {
+	var x Text
+	if err := json.Unmarshal([]byte(`{"$pending":"a.b"}`), &x); err == nil {
+		t.Error("a pending marker decoded as text")
+	}
+}
+
+func TestSchemaKeepsFieldOrder(t *testing.T) {
+	in := `{"types":{"s3.Bucket":{"props":{"name":{"type":"string"}},"outputs":{"region":{"type":"string"},"arn":{"type":"string"},"name":{"type":"string","echo":"name"}}}}}`
+	s, err := ParseSchema([]byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, _ := json.Marshal(s)
+	if string(out) != in {
+		t.Errorf("round trip changed the schema:\n%s\nwant\n%s", out, in)
+	}
+	bad := `{"types":{"a.B":{"props":{},"outputs":{"x":{"type":"string","echo":"nope"}}}}}`
+	if _, err := ParseSchema([]byte(bad)); err == nil {
+		t.Error("an echo of a missing prop passed Check")
+	}
+}
+
+func TestEnvLocalStaysInsideTheProject(t *testing.T) {
+	env := Env{Dir: "/p"}
+	if p, err := env.Local("out/x.html"); err != nil || p != "/p/out/x.html" {
+		t.Errorf("Local(out/x.html) = %q, %v", p, err)
+	}
+	for _, bad := range []string{"../x", "/etc/passwd", ""} {
+		if _, err := env.Local(bad); Code(err) != "E_PATH" {
+			t.Errorf("Local(%q) should fail with E_PATH, got %v", bad, err)
+		}
+	}
+	if tag := (Env{Project: "lab", Stage: "dev"}).Tag("slicer.vm.VM:web"); tag != "steier=lab/dev/slicer.vm.VM:web" {
+		t.Errorf("Tag = %q", tag)
+	}
+}

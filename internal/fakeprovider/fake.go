@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: MIT
+
+// Package fakeprovider is a Go provider that keeps its resources in memory.
+// The planner scenarios plan against its schema, and the apply tests drive
+// it through the whole loop. It shows that provider.Provider fits a provider
+// written directly in Go.
+package fakeprovider
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+
+	"github.com/JayJamieson/steier/provider"
+)
+
+var schema = provider.Schema{
+	Types: map[string]provider.Type{
+		"s3.Bucket": {
+			Props: provider.Fields{
+				{Name: "name", Type: provider.String},
+				{Name: "versioning", Type: provider.Boolean},
+				{Name: "tags", Type: provider.List},
+			},
+			Outputs: provider.Fields{
+				{Name: "arn", Type: provider.String},
+				{Name: "name", Type: provider.String, Echo: "name"},
+				{Name: "region", Type: provider.String},
+				{Name: "port", Type: provider.Number},
+				{Name: "tags", Type: provider.List, Of: &provider.Field{Type: provider.String}},
+				{Name: "endpoint", Type: provider.Object, Fields: provider.Fields{
+					{Name: "host", Type: provider.String},
+					{Name: "port", Type: provider.Number},
+				}},
+			},
+		},
+		"lambda.Function": {
+			Props: provider.Fields{
+				{Name: "code", Type: provider.String},
+				{Name: "env", Type: provider.Map},
+				{Name: "bucket", Type: provider.String},
+				{Name: "dbUrl", Type: provider.String, Secret: true},
+				{Name: "config", Type: provider.String},
+				{Name: "size", Type: provider.Number},
+			},
+			Outputs: provider.Fields{
+				{Name: "arn", Type: provider.String},
+				{Name: "url", Type: provider.String},
+			},
+		},
+		"dns.Record": {
+			Props: provider.Fields{
+				{Name: "name", Type: provider.String},
+				{Name: "value", Type: provider.String},
+			},
+			Outputs: provider.Fields{
+				{Name: "fqdn", Type: provider.String},
+			},
+		},
+	},
+}
+
+// Resource is what the fake holds for one live resource.
+type Resource struct {
+	Type    string
+	Tag     string
+	Props   json.RawMessage
+	Outputs map[string]any
+	// Secret is the resolved dbUrl of a lambda.Function, which a real
+	// provider would hand to its cloud. Tests check it arrived here and
+	// nowhere else.
+	Secret string
+}
+
+// Provider is the in-memory fake. The zero value is not ready; use New.
+type Provider struct {
+	mu    sync.Mutex
+	live  map[string]*Resource // by physical id
+	next  int
+	calls []string
+}
+
+// New returns an empty fake.
+func New() *Provider { return &Provider{live: map[string]*Resource{}} }
+
+func (p *Provider) Schema() provider.Schema { return schema }
+
+func (p *Provider) record(call string) { p.calls = append(p.calls, call) }
+
+func (p *Provider) Apply(ctx context.Context, req provider.ApplyRequest) (provider.ApplyResult, error) {
+	var props struct {
+		Name  string         `json:"name"`
+		Tags  []string       `json:"tags"`
+		DBURL *provider.Text `json:"dbUrl"`
+	}
+	if err := json.Unmarshal(req.Props, &props); err != nil {
+		return provider.ApplyResult{}, err
+	}
+	var secret string
+	if props.DBURL != nil {
+		var err error
+		if secret, err = props.DBURL.Resolve(req.Env.Secrets); err != nil {
+			return provider.ApplyResult{}, err
+		}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.record(string(req.Op) + " " + req.Key)
+	tag := req.Env.Tag(req.Key)
+	id := ""
+	if req.Prior != nil {
+		id = req.Prior.Physical
+	}
+	for pid, r := range p.live {
+		if id == "" && r.Tag == tag {
+			id = pid
+		}
+	}
+	if p.live[id] == nil {
+		p.next++
+		id = fmt.Sprintf("fake-%d", p.next)
+	}
+	name := req.Key[strings.LastIndexByte(req.Key, ':')+1:]
+	out := map[string]any{"arn": "arn:fake:" + id}
+	switch req.Type {
+	case "fake.s3.Bucket":
+		tags := props.Tags
+		if tags == nil {
+			tags = []string{}
+		}
+		out["name"], out["region"], out["port"], out["tags"] = props.Name, "us-east-1", 443, tags
+		out["endpoint"] = map[string]any{"host": name + ".s3.fake", "port": 443}
+	case "fake.lambda.Function":
+		out["url"] = "https://" + name + ".fn.fake/"
+	case "fake.dns.Record":
+		out = map[string]any{"fqdn": props.Name + ".fake."}
+	default:
+		return provider.ApplyResult{}, fmt.Errorf("fake: no type %s", req.Type)
+	}
+	p.live[id] = &Resource{Type: req.Type, Tag: tag, Props: req.Props, Outputs: out, Secret: secret}
+	b, _ := json.Marshal(out)
+	return provider.ApplyResult{Physical: id, Outputs: b}, nil
+}
+
+func (p *Provider) Refresh(ctx context.Context, req provider.RefreshRequest) (provider.RefreshResult, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	r := p.live[req.Prior.Physical]
+	if r == nil {
+		return provider.RefreshResult{}, nil
+	}
+	live, _ := json.Marshal(r.Outputs)
+	var recorded map[string]any
+	_ = json.Unmarshal(req.Prior.Outputs, &recorded)
+	rec, _ := json.Marshal(recorded)
+	var drift []string
+	if string(live) != string(rec) {
+		drift = append(drift, fmt.Sprintf("outputs are %s, state has %s", live, rec))
+	}
+	return provider.RefreshResult{Exists: true, Drift: drift, Outputs: live}, nil
+}
+
+func (p *Provider) Delete(ctx context.Context, req provider.DeleteRequest) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.record("delete " + req.Key)
+	delete(p.live, req.Prior.Physical)
+	return nil
+}
+
+func (p *Provider) Read(ctx context.Context, req provider.ReadRequest) (json.RawMessage, error) {
+	return nil, fmt.Errorf("fake: no read %s", req.Type)
+}
+
+// Live returns a copy of what is live, by physical id.
+func (p *Provider) Live() map[string]Resource {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := map[string]Resource{}
+	for id, r := range p.live {
+		out[id] = *r
+	}
+	return out
+}
+
+// Tamper changes a live resource's output behind steier's back, or removes
+// the resource when value is nil.
+func (p *Provider) Tamper(physical, output string, value any) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if value == nil {
+		delete(p.live, physical)
+		return
+	}
+	p.live[physical].Outputs[output] = value
+}
+
+// Calls returns the Apply and Delete calls made so far, as "op key", in the
+// order they ran.
+func (p *Provider) Calls() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string(nil), p.calls...)
+}
+
+// Physicals returns the live ids, sorted.
+func (p *Provider) Physicals() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make([]string, 0, len(p.live))
+	for id := range p.live {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
