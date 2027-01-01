@@ -6,7 +6,7 @@ A project is a directory with `steier.json` and an entry module, `steier.js`. Th
 
 | Name | What it does |
 | --- | --- |
-| `steier.provider(name, config)` | A provider, such as `steier.provider("slicer", { group: "vm" })`. Its types and reads hang off it: `slicer.vm.VM(...)`, `slicer.groups.getGroup(...)`. `config` is passed to every call. |
+| `steier.provider(path, config)` | The provider in the folder at `path`, such as `steier.provider("./providers/slicer", { url: "/run/slicer.sock", token: steier.secret("slicer_token") })`. `path` is a string literal relative to the file that calls it, starting with `./` or `../`. Its types and reads hang off the result: `slicer.vm.VM(...)`, `slicer.groups.getGroup(...)`. `config` is passed to every call, and may hold secret handles where the provider's schema allows them. |
 | `steier.secret(name)` | A handle to a secret, never its value. Only props marked `secretOk` or `secret` take it, alone or inside a template string. The value comes from `STEIER_SECRET_<NAME>` or from `steier secret set <name>`. |
 | `steier.asset(path)` | A file in the project, as `{ path, hash }`. Pass it to a prop that copies files, such as `source` of `slicer.vm.File`. Editing the file changes the hash, so the resource updates. |
 | `steier.component(id, fn)` | Runs `fn` with `id/` prefixed to every resource ID declared inside it, and returns what `fn` returns. |
@@ -48,22 +48,28 @@ Every `export` of `steier.js` is an output of the stack. `plan` and `apply` prin
 
 | Code | Meaning |
 | --- | --- |
-| `E_UNKNOWN_PROVIDER` | `steier.provider(name)` names no provider in this binary. `steier schema` lists them. |
+| `E_UNKNOWN_PROVIDER` | `steier.provider` was reached in a way the loader could not see. Call it directly with a string literal path. |
 | `E_UNKNOWN_TYPE` | The provider has no such type or read. |
-| `E_UNKNOWN_PROP` | The type has no such prop. |
+| `E_UNKNOWN_PROP` | The type has no such prop, or the provider no such config key. |
 | `E_NO_SUCH_ATTR` | The type has no such output. |
 | `E_ID_DERIVED` | A resource ID is built from a resource output. |
 | `E_DUPLICATE_KEY` | Two resources share a key. |
-| `E_SECRET_LEAK` | A secret handle reached a prop that is not `secretOk`. |
-| `E_SECRET_LITERAL` | A `secret` prop got a literal instead of a handle. |
+| `E_SECRET_LEAK` | A secret handle reached a prop or config key that is not `secret` or `secretOk`. |
+| `E_SECRET_LITERAL` | A `secret` prop or config key got a literal instead of a handle. |
 | `E_SECRET_OP` | A secret handle was used in an operation other than joining text. |
 | `E_SECRET_BRANCH` | The program branched on a secret handle. |
 | `E_NONDETERMINISTIC` | The program read the clock or `Math.random`. A fixed `new Date(...)` is fine. |
 | `E_ASSET_MISSING` | `steier.asset` names a file that does not exist in the project. |
-| `E_PROGRAM` | The program wrote to a resource's outputs. |
+| `E_PROGRAM` | The program wrote to a resource's outputs, or called `steier.provider` indirectly. |
 | `E_PLAN_STALE` | `apply --plan`: the program, a provider or the state changed since the plan. |
 
+## Providers
+
+A provider is a folder with `schema.json` and `driver.js`, kept in the project, usually under `providers/`. The name in `schema.json` is the first part of every type and key it offers. steier does not fetch providers: copy the folder in. `docs/providers.md` is the contract for writing one.
+
 ## Slicer
+
+The Slicer provider is the folder `providers/slicer` in the steier repository.
 
 | Type | Props | Outputs |
 | --- | --- | --- |
@@ -74,7 +80,7 @@ Every `export` of `steier.js` is an output of the stack. `plan` and `apply` prin
 
 Read: `slicer.groups.getGroup({ name })` returns `{ name, cpus, ramGb, count }`. An Exec runs again when its props change, so put what should re-run it in `triggers`. Output from an Exec has every secret value replaced with `***`.
 
-The backend comes from the environment: `SLICER_URL` with `SLICER_TOKEN` or `SLICER_TOKEN_FILE` for the Slicer daemon, or `SLICER_URL=fake` for an in-process fake kept in `.steier/slicer-fake.json`.
+Config: `url` is the daemon's unix socket path (starting with `/` or `./`) or its http(s) URL. `token` is a secret handle sent as a bearer token, usually `steier.secret("slicer_token")` after `steier secret set slicer_token < ~/.slicer/token`. `group` is the default host group, needed when the daemon has more than one.
 
 ## Commands
 
