@@ -13,9 +13,9 @@ import (
 	"github.com/JayJamieson/steier/internal/engine"
 	"github.com/JayJamieson/steier/internal/fakeprovider"
 	"github.com/JayJamieson/steier/internal/leakcheck"
+	"github.com/JayJamieson/steier/internal/provider"
 	"github.com/JayJamieson/steier/internal/rewrite"
 	"github.com/JayJamieson/steier/internal/state"
-	"github.com/JayJamieson/steier/provider"
 )
 
 const program = `const fake = steier.provider("fake")

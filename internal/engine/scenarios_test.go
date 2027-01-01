@@ -14,8 +14,8 @@ import (
 
 	"github.com/JayJamieson/steier/internal/fakeprovider"
 	"github.com/JayJamieson/steier/internal/leakcheck"
+	"github.com/JayJamieson/steier/internal/provider"
 	"github.com/JayJamieson/steier/internal/rewrite"
-	"github.com/JayJamieson/steier/provider"
 )
 
 var update = flag.Bool("update", false, "rewrite testdata/scenarios/golden.txt")

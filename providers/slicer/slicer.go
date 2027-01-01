@@ -27,8 +27,8 @@ import (
 	"github.com/JayJamieson/ajar/sandbox"
 	slicer "github.com/slicervm/sdk"
 
-	"github.com/JayJamieson/steier/provider"
-	"github.com/JayJamieson/steier/provider/jsdriver"
+	"github.com/JayJamieson/steier/internal/jsdriver"
+	"github.com/JayJamieson/steier/internal/provider"
 )
 
 //go:embed schema.json driver.js

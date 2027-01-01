@@ -30,8 +30,8 @@ import (
 	"github.com/JayJamieson/ajar/source"
 	"github.com/hajimehoshi/ekuma"
 
+	"github.com/JayJamieson/steier/internal/provider"
 	"github.com/JayJamieson/steier/internal/rewrite"
-	"github.com/JayJamieson/steier/provider"
 )
 
 //go:embed prelude.js

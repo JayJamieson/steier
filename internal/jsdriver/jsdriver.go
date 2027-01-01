@@ -40,7 +40,7 @@ import (
 	"github.com/JayJamieson/ajar/sandbox"
 	"github.com/JayJamieson/ajar/source"
 
-	"github.com/JayJamieson/steier/provider"
+	"github.com/JayJamieson/steier/internal/provider"
 )
 
 // JournalEnv names the directory that receives a journal per driver call.

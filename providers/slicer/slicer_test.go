@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/JayJamieson/steier/internal/leakcheck"
-	"github.com/JayJamieson/steier/provider"
+	"github.com/JayJamieson/steier/internal/provider"
 )
 
 func TestSlicerOverTheFake(t *testing.T) {

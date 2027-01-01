@@ -9,7 +9,7 @@ import (
 
 	"github.com/JayJamieson/ajar/host"
 
-	"github.com/JayJamieson/steier/provider"
+	"github.com/JayJamieson/steier/internal/provider"
 )
 
 // slicerError reaches the driver as a HostError with code SLICER and the

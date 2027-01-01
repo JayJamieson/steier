@@ -16,7 +16,7 @@ import (
 	"github.com/JayJamieson/ajar/sandbox"
 
 	"github.com/JayJamieson/steier/internal/leakcheck"
-	"github.com/JayJamieson/steier/provider"
+	"github.com/JayJamieson/steier/internal/provider"
 )
 
 const schema = `{"types":{"kv.Entry":{"props":{"value":{"type":"string","secretOk":true}},"outputs":{"echo":{"type":"string"}}}},

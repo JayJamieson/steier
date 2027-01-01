@@ -12,7 +12,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/JayJamieson/steier/provider"
+	"github.com/JayJamieson/steier/internal/provider"
 )
 
 // SecretEnvPrefix starts the environment variable that supplies a secret:

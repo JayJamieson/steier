@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/JayJamieson/steier/provider"
+	"github.com/JayJamieson/steier/internal/provider"
 )
 
 func initProject(t *testing.T) *Workspace {

@@ -14,7 +14,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/JayJamieson/steier/provider"
+	"github.com/JayJamieson/steier/internal/provider"
 )
 
 var schema = provider.Schema{

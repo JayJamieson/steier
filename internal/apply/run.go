@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/JayJamieson/steier/internal/engine"
+	"github.com/JayJamieson/steier/internal/provider"
 	"github.com/JayJamieson/steier/internal/state"
-	"github.com/JayJamieson/steier/provider"
 )
 
 // MaxRounds bounds the apply loop. A program that needs more rounds than
