@@ -1,0 +1,554 @@
+// SPDX-License-Identifier: MIT
+
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/JayJamieson/steier/docs"
+	"github.com/JayJamieson/steier/internal/apply"
+	"github.com/JayJamieson/steier/internal/engine"
+	"github.com/JayJamieson/steier/internal/rewrite"
+	"github.com/JayJamieson/steier/internal/state"
+	"github.com/JayJamieson/steier/provider"
+	"github.com/JayJamieson/steier/providers/slicer"
+)
+
+// registry is every provider this binary offers.
+func registry() *provider.Registry {
+	r := provider.NewRegistry()
+	r.Register("slicer", slicer.New())
+	return r
+}
+
+// session is an opened stage with an engine ready to run its program.
+type session struct {
+	ws     *state.Workspace
+	stage  *state.Stage
+	state  *state.State
+	runner *apply.Runner
+	rw     *rewrite.Rewriter
+}
+
+func (c *cli) open(ctx context.Context) (*session, error) {
+	ws, err := state.Open(c.dir)
+	if err != nil {
+		return nil, err
+	}
+	stage, err := ws.Stage(c.stage)
+	if err != nil {
+		return nil, err
+	}
+	st, err := stage.Load()
+	if err != nil {
+		return nil, err
+	}
+	rw, err := rewrite.New(ctx)
+	if err != nil {
+		return nil, err
+	}
+	env := provider.Env{
+		Project: ws.Project.Name,
+		Stage:   stage.Name,
+		Dir:     ws.Dir,
+		Secrets: stage.Secrets(),
+		Log:     slog.New(slog.NewTextHandler(c.stderr, nil)),
+	}
+	eng := &engine.Engine{Rewriter: rw, Providers: registry(), Env: env}
+	return &session{ws: ws, stage: stage, state: st, rw: rw, runner: &apply.Runner{Engine: eng, State: st}}, nil
+}
+
+func (s *session) close() { s.rw.Close() }
+
+func (s *session) load(ctx context.Context) (*engine.Project, error) {
+	return s.runner.Engine.Load(ctx, s.ws.Dir, s.stage.Name)
+}
+
+// lock takes the stage lock and lets the runner hear steier abort.
+func (s *session) lock() (*state.Lock, error) {
+	l, err := s.stage.Lock()
+	if err != nil {
+		return nil, err
+	}
+	s.runner.Lock = l
+	return l, nil
+}
+
+func cmdInit(ctx context.Context, c *cli, args []string) int {
+	if len(args) > 0 {
+		c.dir = args[0]
+	}
+	ws, err := state.Init(c.dir)
+	if err != nil {
+		return c.errorf("%v", err)
+	}
+	if c.json {
+		writeJSON(c.stdout, map[string]any{"dir": ws.Dir, "project": ws.Project})
+		return 0
+	}
+	fmt.Fprintf(c.stdout, "initialized project %s in %s with the stage %s.\n", ws.Project.Name, ws.Dir, state.DefaultStage)
+	fmt.Fprintln(c.stdout, "next: steier plan shows what apply would do. steier reference lists what steier.js can say.")
+	return 0
+}
+
+func cmdReference(ctx context.Context, c *cli, args []string) int {
+	if c.json {
+		writeJSON(c.stdout, map[string]string{"reference": docs.Reference})
+		return 0
+	}
+	fmt.Fprint(c.stdout, docs.Reference)
+	return 0
+}
+
+func cmdStage(ctx context.Context, c *cli, args []string) int {
+	if len(args) == 0 {
+		return usageError(c, "stage needs new <name>, ls or rm <name>")
+	}
+	ws, err := state.Open(c.dir)
+	if err != nil {
+		return c.errorf("%v", err)
+	}
+	switch {
+	case args[0] == "ls" && len(args) == 1:
+		if c.json {
+			writeJSON(c.stdout, map[string]any{"stages": ws.Project.Stages})
+			return 0
+		}
+		for _, s := range ws.Project.Stages {
+			fmt.Fprintln(c.stdout, s)
+		}
+	case args[0] == "new" && len(args) == 2:
+		if err := ws.AddStage(args[1]); err != nil {
+			return c.errorf("%v", err)
+		}
+		report(c, map[string]any{"created": args[1]}, "created stage %s\n", args[1])
+	case args[0] == "rm" && len(args) == 2:
+		n, err := ws.RemoveStage(args[1], c.force)
+		if err != nil {
+			return c.errorf("%v", err)
+		}
+		msg := fmt.Sprintf("removed stage %s", args[1])
+		if n > 0 {
+			msg += fmt.Sprintf(" and forgot %d resource(s) without deleting them", n)
+		}
+		report(c, map[string]any{"removed": args[1], "forgotten": n}, "%s\n", msg)
+	default:
+		return usageError(c, "stage needs new <name>, ls or rm <name>")
+	}
+	return 0
+}
+
+func usageError(c *cli, msg string) int {
+	c.errorf("%s", msg)
+	return 2
+}
+
+func report(c *cli, v any, format string, args ...any) {
+	if c.json {
+		writeJSON(c.stdout, v)
+		return
+	}
+	fmt.Fprintf(c.stdout, format, args...)
+}
+
+func cmdPlan(ctx context.Context, c *cli, args []string) int {
+	s, err := c.open(ctx)
+	if err != nil {
+		return c.errorf("%v", err)
+	}
+	defer s.close()
+	proj, err := s.load(ctx)
+	if err != nil {
+		return c.errorf("%v", err)
+	}
+	v := s.runner.Plan(ctx, proj)
+	code := 0
+	if v.Failed() {
+		code = 1
+	}
+	if c.out != "" && code == 0 {
+		if err := apply.NewSaved(v, proj, s.state).WriteFile(c.out); err != nil {
+			return c.errorf("%v", err)
+		}
+	}
+	if c.json {
+		writeJSON(c.stdout, map[string]any{"plan": v, "saved": c.out})
+		return code
+	}
+	writeView(c.stdout, v, "")
+	if c.out != "" && code == 0 {
+		fmt.Fprintf(c.stdout, "  saved to %s. steier apply --plan %s applies exactly this.\n", c.out, c.out)
+	}
+	return code
+}
+
+// confirm asks at a terminal and says yes everywhere else.
+func (c *cli) confirm(question string) bool {
+	if c.yes || c.json || !c.interactive {
+		return true
+	}
+	fmt.Fprintf(c.stderr, "%s [y/N] ", question)
+	line, _ := bufio.NewReader(c.stdin).ReadString('\n')
+	switch strings.ToLower(strings.TrimSpace(line)) {
+	case "y", "yes":
+		return true
+	}
+	return false
+}
+
+func cmdApply(ctx context.Context, c *cli, args []string) int {
+	s, err := c.open(ctx)
+	if err != nil {
+		return c.errorf("%v", err)
+	}
+	defer s.close()
+	lock, err := s.lock()
+	if err != nil {
+		return c.errorf("%v", err)
+	}
+	defer lock.Close()
+	proj, err := s.load(ctx)
+	if err != nil {
+		return c.errorf("%v", err)
+	}
+	var approved *apply.Saved
+	switch {
+	case c.plan != "":
+		if approved, err = apply.ReadSaved(c.plan); err != nil {
+			return c.errorf("%v", err)
+		}
+	case c.interactive && !c.yes && !c.json:
+		// What the user approves here bounds the run, as a saved plan would.
+		v := s.runner.Plan(ctx, proj)
+		writeView(c.stdout, v, "")
+		if v.Failed() {
+			return 1
+		}
+		if len(v.Changes) == 0 && v.Complete() {
+			return 0
+		}
+		if !c.confirm("apply these changes?") {
+			fmt.Fprintln(c.stdout, "nothing applied")
+			return 1
+		}
+		approved = apply.NewSaved(v, proj, s.state)
+	}
+	if !c.json {
+		s.runner.Progress = func(e apply.Event) { writeEvent(c.stdout, e) }
+	}
+	res := s.runner.Apply(ctx, proj, approved)
+	done := fmt.Sprintf("converged in %d round(s), %s. outputs %s", res.Rounds, res.Elapsed.Round(time.Millisecond), compact(res.Outputs))
+	return c.finish(res, done, func() {
+		if res.Next != nil {
+			writeView(c.stdout, res.Next, "")
+		}
+	})
+}
+
+// finish prints how a run ended and returns its exit code.
+func (c *cli) finish(res apply.Result, done string, next func()) int {
+	code := map[apply.Status]int{apply.Converged: 0, apply.Incomplete: 3}[res.Status]
+	if res.Status == apply.Failed || res.Status == apply.Aborted {
+		code = 1
+	}
+	if c.json {
+		writeJSON(c.stdout, res)
+		return code
+	}
+	switch res.Status {
+	case apply.Converged:
+		fmt.Fprintln(c.stdout, done)
+	case apply.Incomplete:
+		fmt.Fprintf(c.stdout, "incomplete: %s. The next plan:\n", res.Message)
+		next()
+	case apply.Aborted:
+		fmt.Fprintf(c.stdout, "aborted: %s\n", res.Message)
+	default:
+		if res.Code != "" && !strings.HasPrefix(res.Message, res.Code) {
+			fmt.Fprintf(c.stdout, "%s: %s\n", res.Code, res.Message)
+		} else {
+			fmt.Fprintf(c.stdout, "failed: %s\n", res.Message)
+		}
+	}
+	return code
+}
+
+func cmdDestroy(ctx context.Context, c *cli, args []string) int {
+	s, err := c.open(ctx)
+	if err != nil {
+		return c.errorf("%v", err)
+	}
+	defer s.close()
+	lock, err := s.lock()
+	if err != nil {
+		return c.errorf("%v", err)
+	}
+	defer lock.Close()
+	if n := s.state.Len(); n > 0 && c.interactive && !c.yes && !c.json {
+		for _, k := range s.state.Keys() {
+			fmt.Fprintf(c.stdout, "  -   %s\n", k)
+		}
+		if !c.confirm(fmt.Sprintf("delete these %d resource(s)?", n)) {
+			fmt.Fprintln(c.stdout, "nothing deleted")
+			return 1
+		}
+	}
+	if !c.json {
+		s.runner.Progress = func(e apply.Event) { writeEvent(c.stdout, e) }
+	}
+	return c.finish(s.runner.Destroy(ctx), "destroyed", nil)
+}
+
+func cmdRefresh(ctx context.Context, c *cli, args []string) int {
+	s, err := c.open(ctx)
+	if err != nil {
+		return c.errorf("%v", err)
+	}
+	defer s.close()
+	if c.write {
+		lock, err := s.lock()
+		if err != nil {
+			return c.errorf("%v", err)
+		}
+		defer lock.Close()
+	}
+	rows, err := s.runner.Refresh(ctx, c.write)
+	if err != nil {
+		return c.errorf("%v", err)
+	}
+	failed, drifted := 0, 0
+	for _, r := range rows {
+		switch r.Health {
+		case apply.ReadFailed:
+			failed++
+		case apply.Drifted, apply.Gone:
+			drifted++
+		}
+	}
+	code := 0
+	if c.check {
+		switch {
+		case failed > 0:
+			code = 1
+		case drifted > 0:
+			code = 2
+		}
+	}
+	if c.json {
+		if rows == nil {
+			rows = []apply.RowHealth{}
+		}
+		writeJSON(c.stdout, map[string]any{"rows": rows, "drifted": drifted, "failed": failed, "written": c.write})
+		return code
+	}
+	for _, r := range rows {
+		switch r.Health {
+		case apply.Clean:
+			fmt.Fprintf(c.stdout, "  =   %s\n", r.Key)
+		case apply.Drifted:
+			fmt.Fprintf(c.stdout, "  ~   %s  drift: %s\n", r.Key, strings.Join(r.Drift, "; "))
+		case apply.Gone:
+			fmt.Fprintf(c.stdout, "  !   %s  gone\n", r.Key)
+		case apply.ReadFailed:
+			fmt.Fprintf(c.stdout, "  ?   %s  read failed: %s\n", r.Key, r.Err)
+		}
+	}
+	switch {
+	case failed == 0 && drifted == 0:
+		fmt.Fprintln(c.stdout, "clean")
+	case c.write:
+		fmt.Fprintf(c.stdout, "%d drifted or gone, %d unreadable. Drift is recorded in the state; steier apply repairs it.\n", drifted, failed)
+	default:
+		fmt.Fprintf(c.stdout, "%d drifted or gone, %d unreadable. steier refresh --write records it, then steier apply repairs it.\n", drifted, failed)
+	}
+	return code
+}
+
+func cmdStatus(ctx context.Context, c *cli, args []string) int {
+	ws, err := state.Open(c.dir)
+	if err != nil {
+		return c.errorf("%v", err)
+	}
+	stage, err := ws.Stage(c.stage)
+	if err != nil {
+		return c.errorf("%v", err)
+	}
+	st, err := stage.Load()
+	if err != nil {
+		return c.errorf("%v", err)
+	}
+	type resource struct {
+		Key      string `json:"key"`
+		Provider string `json:"provider"`
+		Physical string `json:"physical"`
+		Gen      int64  `json:"gen"`
+		Drifted  bool   `json:"drifted,omitempty"`
+	}
+	resources := []resource{}
+	drifted := 0
+	rows := st.Snapshot()
+	for _, k := range st.Keys() {
+		r := rows[k]
+		resources = append(resources, resource{k, r.Provider, r.Physical, r.Gen, r.Drifted})
+		if r.Drifted {
+			drifted++
+		}
+	}
+	locked := stage.Locked()
+	var next []string
+	switch {
+	case locked:
+		next = append(next, "a run holds the stage lock: wait for it, or steier abort asks it to stop")
+	case len(resources) == 0:
+		next = append(next, "steier plan shows what apply would create", "steier apply creates it")
+	default:
+		if drifted > 0 {
+			next = append(next, fmt.Sprintf("steier apply repairs the %d drifted resource(s)", drifted))
+		}
+		next = append(next, "steier plan shows what the program would change",
+			"steier refresh --check looks for drift", "steier destroy deletes everything in this stage")
+	}
+	if c.json {
+		writeJSON(c.stdout, map[string]any{"project": ws.Project.Name, "stage": stage.Name, "stages": ws.Project.Stages,
+			"resources": resources, "locked": locked, "next": next})
+		return 0
+	}
+	fmt.Fprintf(c.stdout, "project %s, stage %s (stages: %s)\n", ws.Project.Name, stage.Name, strings.Join(ws.Project.Stages, ", "))
+	fmt.Fprintf(c.stdout, "%d resource(s)\n", len(resources))
+	for _, r := range resources {
+		mark := ""
+		if r.Drifted {
+			mark = "  drifted"
+		}
+		fmt.Fprintf(c.stdout, "  %-40s gen %-3d %s%s\n", r.Key, r.Gen, r.Physical, mark)
+	}
+	fmt.Fprintln(c.stdout, "next:")
+	for _, n := range next {
+		fmt.Fprintf(c.stdout, "  %s\n", n)
+	}
+	return 0
+}
+
+func cmdSchema(ctx context.Context, c *cli, args []string) int {
+	reg := registry()
+	if len(args) == 0 {
+		type entry struct {
+			Provider string   `json:"provider"`
+			Types    []string `json:"types"`
+			Reads    []string `json:"reads"`
+		}
+		var out []entry
+		for _, name := range reg.Names() {
+			p, _ := reg.Lookup(name)
+			s := p.Schema()
+			e := entry{Provider: name, Types: []string{}, Reads: []string{}}
+			for t := range s.Types {
+				e.Types = append(e.Types, name+"."+t)
+			}
+			for r := range s.Reads {
+				e.Reads = append(e.Reads, name+"."+r)
+			}
+			sort.Strings(e.Types)
+			sort.Strings(e.Reads)
+			out = append(out, e)
+		}
+		if c.json {
+			writeJSON(c.stdout, map[string]any{"providers": out})
+			return 0
+		}
+		for _, e := range out {
+			fmt.Fprintln(c.stdout, e.Provider)
+			for _, t := range e.Types {
+				fmt.Fprintf(c.stdout, "  type  %s\n", t)
+			}
+			for _, r := range e.Reads {
+				fmt.Fprintf(c.stdout, "  read  %s\n", r)
+			}
+		}
+		return 0
+	}
+	name, rest, _ := strings.Cut(args[0], ".")
+	p, ok := reg.Lookup(name)
+	if !ok {
+		return c.errorf("no provider %s. There are %s", name, strings.Join(reg.Names(), ", "))
+	}
+	s := p.Schema()
+	var v any = s
+	if rest != "" {
+		if t, ok := s.Types[rest]; ok {
+			v = t
+		} else if r, ok := s.Reads[rest]; ok {
+			v = r
+		} else {
+			return c.errorf("provider %s has no type or read %s", name, rest)
+		}
+	}
+	writeJSON(c.stdout, v)
+	return 0
+}
+
+func cmdSecret(ctx context.Context, c *cli, args []string) int {
+	if len(args) != 2 || args[0] != "set" {
+		return usageError(c, "usage: steier secret set <name>, with the value on stdin")
+	}
+	ws, err := state.Open(c.dir)
+	if err != nil {
+		return c.errorf("%v", err)
+	}
+	stage, err := ws.Stage(c.stage)
+	if err != nil {
+		return c.errorf("%v", err)
+	}
+	if c.interactive {
+		fmt.Fprintf(c.stderr, "value for %s (it will echo), then Enter: ", args[1])
+	}
+	var value string
+	if c.interactive {
+		value, _ = bufio.NewReader(c.stdin).ReadString('\n')
+	} else {
+		b, err := io.ReadAll(c.stdin)
+		if err != nil {
+			return c.errorf("%v", err)
+		}
+		value = string(b)
+	}
+	value = strings.TrimSuffix(strings.TrimSuffix(value, "\n"), "\r")
+	if err := stage.SetSecret(args[1], value); err != nil {
+		return c.errorf("%v", err)
+	}
+	report(c, map[string]any{"set": args[1], "stage": stage.Name}, "stored secret %s for stage %s. %s overrides it.\n", args[1], stage.Name, state.SecretEnv(args[1]))
+	return 0
+}
+
+func cmdAbort(ctx context.Context, c *cli, args []string) int {
+	ws, err := state.Open(c.dir)
+	if err != nil {
+		return c.errorf("%v", err)
+	}
+	stage, err := ws.Stage(c.stage)
+	if err != nil {
+		return c.errorf("%v", err)
+	}
+	ok, err := stage.RequestAbort()
+	if err != nil {
+		return c.errorf("%v", err)
+	}
+	if !ok {
+		return c.errorf("nothing to abort: no run holds the lock on stage %s", stage.Name)
+	}
+	report(c, map[string]any{"aborting": stage.Name}, "asked the run on stage %s to stop once its changes in flight finish\n", stage.Name)
+	return 0
+}
+
+func writeJSON(w io.Writer, v any) {
+	b, _ := json.MarshalIndent(v, "", "  ")
+	fmt.Fprintln(w, string(b))
+}
