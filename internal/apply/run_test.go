@@ -1,0 +1,251 @@
+// SPDX-License-Identifier: MIT
+
+package apply
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/JayJamieson/steier/internal/engine"
+	"github.com/JayJamieson/steier/internal/fakeprovider"
+	"github.com/JayJamieson/steier/internal/leakcheck"
+	"github.com/JayJamieson/steier/internal/rewrite"
+	"github.com/JayJamieson/steier/internal/state"
+	"github.com/JayJamieson/steier/provider"
+)
+
+const program = `const fake = steier.provider("fake")
+const b = fake.s3.Bucket("assets", { name: "assets" })
+const fn = fake.lambda.Function("api", { bucket: b.arn, dbUrl: steier.secret("db") })
+fake.dns.Record("api", { name: "api", value: fn.url })
+export const url = fn.url
+`
+
+type fixture struct {
+	t      *testing.T
+	dir    string
+	fake   *fakeprovider.Provider
+	runner *Runner
+	stage  *state.Stage
+}
+
+func newFixture(t *testing.T) *fixture {
+	leakcheck.Check(t)
+	ctx := context.Background()
+	w, err := state.Init(filepath.Join(t.TempDir(), "proj"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rw, err := rewrite.New(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { rw.Close() })
+	fake := fakeprovider.New()
+	reg := provider.NewRegistry()
+	reg.Register("fake", fake)
+	stage, _ := w.Stage("dev")
+	st, _ := stage.Load()
+	env := provider.Env{Project: "proj", Stage: "dev", Dir: w.Dir, Secrets: provider.StaticSecrets{"db": "s3cr3t-value"}}
+	f := &fixture{t: t, dir: w.Dir, fake: fake, stage: stage,
+		runner: &Runner{Engine: &engine.Engine{Rewriter: rw, Providers: reg, Env: env}, State: st}}
+	f.write(program)
+	return f
+}
+
+func (f *fixture) write(src string) {
+	if err := os.WriteFile(filepath.Join(f.dir, "steier.js"), []byte(src), 0o644); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *fixture) project() *engine.Project {
+	proj, err := f.runner.Engine.Load(context.Background(), f.dir, "dev")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return proj
+}
+
+func (f *fixture) apply(approved *Saved) Result {
+	f.t.Helper()
+	return f.runner.Apply(context.Background(), f.project(), approved)
+}
+
+func (f *fixture) mustConverge() Result {
+	f.t.Helper()
+	res := f.apply(nil)
+	if res.Status != Converged {
+		f.t.Fatalf("apply = %+v", res)
+	}
+	return res
+}
+
+func changed(res Result) []string {
+	var out []string
+	for _, e := range res.Events {
+		if e.Kind == EventDone {
+			out = append(out, string(e.Action)+" "+e.Key)
+		}
+	}
+	return out
+}
+
+func TestApplyConvergesAndIsIdempotent(t *testing.T) {
+	f := newFixture(t)
+	res := f.mustConverge()
+	if res.Rounds != 4 || len(changed(res)) != 3 {
+		t.Errorf("first apply: %d rounds, changes %v", res.Rounds, changed(res))
+	}
+	if string(res.Outputs) != `{"url":"https://api.fn.fake/"}` {
+		t.Errorf("outputs = %s", res.Outputs)
+	}
+	again := f.mustConverge()
+	if again.Rounds != 1 || len(changed(again)) != 0 {
+		t.Errorf("a second apply changed %v in %d rounds", changed(again), again.Rounds)
+	}
+
+	found := false
+	for _, r := range f.fake.Live() {
+		if r.Type == "fake.lambda.Function" {
+			found = true
+			if r.Secret != "s3cr3t-value" {
+				t.Errorf("the provider got secret %q", r.Secret)
+			}
+		}
+	}
+	if !found {
+		t.Error("no function is live")
+	}
+	b, _ := os.ReadFile(f.stage.StateFile())
+	if strings.Contains(string(b), "s3cr3t-value") || !strings.Contains(string(b), `"$secret": "secret:db"`) {
+		t.Errorf("state should hold the secret handle and never the value:\n%s", b)
+	}
+}
+
+func TestRecreatedDependencyReachesDependents(t *testing.T) {
+	f := newFixture(t)
+	// The record's props are the same whichever bucket it follows, so only
+	// the generations can tell it the bucket was recreated.
+	f.write(program + `fake.dns.Record("region", { name: "region", value: b.region })` + "\n")
+	f.mustConverge()
+	bucket := f.runner.State.Get("fake.s3.Bucket:assets")
+	f.fake.Tamper(bucket.Physical, "", nil)
+
+	health, err := f.runner.Refresh(context.Background(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone := 0
+	for _, h := range health {
+		if h.Health == Gone {
+			gone++
+		}
+	}
+	if gone != 1 || f.runner.State.Get("fake.s3.Bucket:assets") != nil {
+		t.Fatalf("refresh --write = %+v", health)
+	}
+	res := f.mustConverge()
+	want := "create fake.s3.Bucket:assets,update fake.dns.Record:region,update fake.lambda.Function:api"
+	got := changed(res)
+	sort.Strings(got)
+	if strings.Join(got, ",") != want {
+		t.Errorf("changes after the bucket vanished = %v, want %s", got, want)
+	}
+}
+
+func TestRefreshFindsAndRepairsDrift(t *testing.T) {
+	f := newFixture(t)
+	f.mustConverge()
+	rec := f.runner.State.Get("fake.dns.Record:api")
+	f.fake.Tamper(rec.Physical, "fqdn", "evil.example.")
+	health, _ := f.runner.Refresh(context.Background(), false)
+	if health[0].Health != Drifted || f.runner.State.Get("fake.dns.Record:api").Drifted {
+		t.Fatalf("refresh without write = %+v", health)
+	}
+	if _, err := f.runner.Refresh(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	res := f.mustConverge()
+	if got := strings.Join(changed(res), ","); got != "update fake.dns.Record:api" {
+		t.Errorf("repair changed %s", got)
+	}
+	health, _ = f.runner.Refresh(context.Background(), false)
+	for _, h := range health {
+		if h.Health != Clean {
+			t.Errorf("after repair %s is %s", h.Key, h.Health)
+		}
+	}
+}
+
+func TestSavedPlanHoldsTheRun(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	proj := f.project()
+	saved := NewSaved(f.runner.Plan(ctx, proj), proj, f.runner.State)
+	if !saved.Complete || len(saved.Branches) != 1 {
+		t.Errorf("saved = %+v", saved)
+	}
+
+	f.write(program + `fake.dns.Record("extra", { name: "extra", value: "x" })` + "\n")
+	if res := f.apply(saved); res.Code != "E_PLAN_STALE" {
+		t.Errorf("apply of a stale plan = %+v", res)
+	}
+
+	f.write(program)
+	proj = f.project()
+	onlyBucket := &Saved{Stage: "dev", Fingerprint: Fingerprint(proj, f.runner.State),
+		Branches: []map[string]engine.Action{{"fake.s3.Bucket:assets": engine.Create}}}
+	res := f.runner.Apply(ctx, proj, onlyBucket)
+	if res.Status != Incomplete || !strings.Contains(res.Message, "create fake.lambda.Function:api") || res.Next == nil {
+		t.Errorf("apply past the approved plan = %+v", res)
+	}
+	if got := f.runner.State.Keys(); len(got) != 1 {
+		t.Errorf("it applied beyond the approval: %v", got)
+	}
+}
+
+func TestOrphansAndDestroy(t *testing.T) {
+	f := newFixture(t)
+	f.mustConverge()
+	f.write(`steier.provider("fake").s3.Bucket("assets", { name: "assets" })` + "\n")
+	v := f.runner.Plan(context.Background(), f.project())
+	var dels []string
+	for _, c := range v.Changes {
+		dels = append(dels, string(c.Action)+" "+c.Key)
+	}
+	if got := strings.Join(dels, ","); got != "delete fake.dns.Record:api,delete fake.lambda.Function:api" {
+		t.Errorf("plan = %s", got)
+	}
+	f.mustConverge()
+	if res := f.runner.Destroy(context.Background()); res.Status != Converged || f.runner.State.Len() != 0 || len(f.fake.Physicals()) != 0 {
+		t.Errorf("destroy = %+v, state %v, live %v", res, f.runner.State.Keys(), f.fake.Physicals())
+	}
+}
+
+func TestAbortStopsDispatching(t *testing.T) {
+	f := newFixture(t)
+	lock, err := f.stage.Lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	f.runner.Lock = lock
+	n := 0
+	f.runner.Progress = func(e Event) {
+		if e.Kind == EventDone && n == 0 {
+			n++
+			if ok, err := f.stage.RequestAbort(); !ok || err != nil {
+				t.Errorf("RequestAbort = %v, %v", ok, err)
+			}
+		}
+	}
+	res := f.apply(nil)
+	if res.Status != Aborted || f.runner.State.Len() != 1 {
+		t.Errorf("apply after abort = %+v, state %v", res, f.runner.State.Keys())
+	}
+}

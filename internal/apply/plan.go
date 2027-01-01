@@ -1,0 +1,258 @@
+// SPDX-License-Identifier: MIT
+
+// Package apply turns what the engine finds into changes and makes them:
+// the plan a user reads, saved plans, the apply loop, destroy and refresh.
+package apply
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"os"
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/JayJamieson/steier/internal/engine"
+	"github.com/JayJamieson/steier/internal/state"
+)
+
+// Change is one thing a plan would do.
+type Change struct {
+	Key    string          `json:"key"`
+	Action engine.Action   `json:"action"`
+	At     string          `json:"at,omitempty"`
+	Props  json.RawMessage `json:"props,omitempty"`
+}
+
+// View is a plan as the user reads it: the changes of one pass against the
+// state, where the pass stopped, and a preview of each answer to a decision
+// on a value known only after apply.
+type View struct {
+	Assume   map[string]bool `json:"assume,omitempty"`
+	Changes  []Change        `json:"changes"`
+	Stop     *engine.Stop    `json:"stop,omitempty"`
+	Error    string          `json:"error,omitempty"`
+	Outputs  json.RawMessage `json:"outputs,omitempty"`
+	Previews []*View         `json:"previews,omitempty"`
+}
+
+// Failed reports whether the program could not be planned: it failed to run
+// or broke a rule.
+func (v *View) Failed() bool {
+	return v.Error != "" || (v.Stop != nil && v.Stop.Kind == engine.StopError)
+}
+
+// Complete reports whether the pass ran to the end of the program.
+func (v *View) Complete() bool { return v.Error == "" && v.Stop == nil }
+
+// NewView reads an engine plan against st.
+func NewView(pl *engine.Plan, st *state.State) *View {
+	rows := st.Snapshot()
+	p := pl.Pass
+	markStale(p.Decls, rows)
+	v := &View{Assume: pl.Assume, Changes: []Change{}, Stop: p.Stop}
+	if len(v.Assume) == 0 {
+		v.Assume = nil
+	}
+	if p.Err != nil {
+		v.Error, _, _ = strings.Cut(p.Err.Error(), "\n")
+		return v
+	}
+	declared := map[string]bool{}
+	for _, d := range p.Decls {
+		declared[d.Key] = true
+		if d.Action != engine.Same {
+			v.Changes = append(v.Changes, Change{Key: d.Key, Action: d.Action, At: d.At, Props: d.Props})
+		}
+	}
+	if p.Stop == nil {
+		for _, k := range orphans(rows, declared) {
+			v.Changes = append(v.Changes, Change{Key: k, Action: engine.Delete})
+		}
+		var out struct {
+			Outputs json.RawMessage `json:"outputs"`
+		}
+		_ = json.Unmarshal(p.Outputs, &out)
+		v.Outputs = out.Outputs
+	}
+	for _, pv := range pl.Previews {
+		v.Previews = append(v.Previews, NewView(pv, st))
+	}
+	return v
+}
+
+// markStale turns "same" into "update" for a declaration whose dependency
+// was recreated after it was applied, or whose row refresh found drifted.
+func markStale(decls []engine.Decl, rows map[string]*state.Row) {
+	for i, d := range decls {
+		row := rows[d.Key]
+		if d.Action != engine.Same || row == nil {
+			continue
+		}
+		if row.Drifted {
+			decls[i].Action = engine.Update
+			continue
+		}
+		for _, dep := range d.Deps {
+			if dr := rows[dep]; dr != nil && dr.Gen != row.DepGens[dep] {
+				decls[i].Action = engine.Update
+				break
+			}
+		}
+	}
+}
+
+// orphans are rows the program no longer declares, ordered so that a row is
+// deleted only after every row that depends on it.
+func orphans(rows map[string]*state.Row, declared map[string]bool) []string {
+	left := map[string]bool{}
+	for k := range rows {
+		if !declared[k] {
+			left[k] = true
+		}
+	}
+	var order []string
+	for len(left) > 0 {
+		var batch []string
+		for k := range left {
+			needed := false
+			for other, r := range rows {
+				if other != k && (left[other] || declared[other]) && slices.Contains(r.Deps, k) {
+					needed = true
+					break
+				}
+			}
+			if !needed {
+				batch = append(batch, k)
+			}
+		}
+		if len(batch) == 0 {
+			for k := range left {
+				batch = append(batch, k)
+			}
+		}
+		sort.Strings(batch)
+		for _, k := range batch {
+			delete(left, k)
+		}
+		order = append(order, batch...)
+	}
+	return order
+}
+
+// Saved is what plan --out writes and apply --plan holds the run to. Each
+// branch is one way the approved plan can go: the main pass plus one chain
+// of previews.
+type Saved struct {
+	Version     int                        `json:"version"`
+	Stage       string                     `json:"stage"`
+	Fingerprint string                     `json:"fingerprint"`
+	Branches    []map[string]engine.Action `json:"branches"`
+	Complete    bool                       `json:"complete"`
+}
+
+// Fingerprint hashes everything a plan depends on: the rewritten program,
+// the provider schemas, the stage and its state.
+func Fingerprint(proj *engine.Project, st *state.State) string {
+	h := sha256.New()
+	var names []string
+	_ = fs.WalkDir(proj.FS, ".", func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			names = append(names, p)
+		}
+		return nil
+	})
+	sort.Strings(names)
+	for _, n := range names {
+		b, _ := fs.ReadFile(proj.FS, n)
+		fmt.Fprintf(h, "%s\x00%d\x00", n, len(b))
+		h.Write(b)
+	}
+	h.Write(proj.Schema)
+	fmt.Fprintf(h, "\x00%s\x00", proj.Stage)
+	h.Write(st.JSON())
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// NewSaved records v as the approved plan for proj and st.
+func NewSaved(v *View, proj *engine.Project, st *state.State) *Saved {
+	bs, complete := branches(v, nil)
+	return &Saved{Version: 1, Stage: proj.Stage, Fingerprint: Fingerprint(proj, st), Branches: bs, Complete: complete}
+}
+
+func branches(v *View, inherited map[string]engine.Action) ([]map[string]engine.Action, bool) {
+	cur := map[string]engine.Action{}
+	for k, a := range inherited {
+		cur[k] = a
+	}
+	for _, c := range v.Changes {
+		cur[c.Key] = c.Action
+	}
+	if len(v.Previews) == 0 {
+		return []map[string]engine.Action{cur}, v.Complete()
+	}
+	var out []map[string]engine.Action
+	complete := true
+	for _, pv := range v.Previews {
+		bs, c := branches(pv, cur)
+		out = append(out, bs...)
+		complete = complete && c
+	}
+	return out, complete
+}
+
+// WriteFile saves the plan to path.
+func (s *Saved) WriteFile(path string) error {
+	b, _ := json.MarshalIndent(s, "", "  ")
+	return os.WriteFile(path, append(b, '\n'), 0o644)
+}
+
+// ReadSaved loads a plan plan --out wrote.
+func ReadSaved(path string) (*Saved, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var s Saved
+	if err := json.Unmarshal(b, &s); err != nil {
+		return nil, fmt.Errorf("%s is not a saved plan: %w", path, err)
+	}
+	return &s, nil
+}
+
+// covers says whether an approved action permits the action the apply is
+// about to take. A replace permits an update, which does less.
+func covers(approved, action engine.Action) bool {
+	return approved == action || (approved == engine.Replace && action == engine.Update)
+}
+
+// allows reports whether every change applied so far, plus next, fits one
+// approved branch, and names the first change no branch approves.
+func (s *Saved) allows(applied, next map[string]engine.Action) (bool, string) {
+	var miss string
+	for _, b := range s.Branches {
+		ok := true
+		for _, set := range []map[string]engine.Action{applied, next} {
+			keys := make([]string, 0, len(set))
+			for k := range set {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				if !covers(b[k], set[k]) {
+					ok = false
+					if miss == "" {
+						miss = fmt.Sprintf("%s %s", set[k], k)
+					}
+				}
+			}
+		}
+		if ok {
+			return true, ""
+		}
+	}
+	return false, miss
+}
