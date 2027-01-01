@@ -62,6 +62,7 @@ Every `export` of `steier.js` is an output of the stack. `plan` and `apply` prin
 | `E_ASSET_MISSING` | `steier.asset` names a file that does not exist in the project. |
 | `E_PROGRAM` | The program wrote to a resource's outputs, or called `steier.provider` indirectly. |
 | `E_PLAN_STALE` | `apply --plan`: the program, a provider or the state changed since the plan. |
+| `E_STATE_CONFLICT` | Another run wrote the stage's state since this run read it. |
 
 ## Providers
 

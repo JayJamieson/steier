@@ -33,8 +33,8 @@
  │ Go engine (internal/engine, internal/apply)    │
  │  plan:  run passes, serve reads, previews      │
  │  apply: run ready changes in parallel, save    │
- │  state: .steier/stages/<stage>/state.json,     │
- │         written after each operation           │
+ │  state: .steier/stages/<stage>/state.json or a │
+ │         store folder, written after each op    │
  └────────────────────────────────────────────────┘
 ```
 
@@ -118,3 +118,14 @@ A program cannot branch on a secret (`E_SECRET_BRANCH`), compute with one (`E_SE
 ## Stages and locks
 
 Each stage has its own directory under `.steier/stages/<stage>/` with `state.json`, `secrets.json` (mode 0600) and a lock file. A command that changes a stage takes an exclusive `flock` on the lock file and refuses to start while another process holds it. `steier abort` asks the holder to stop after its current operation.
+
+## State stores
+
+```text
+ steier.json  "state": { "store": "./stores/http", "config": {...} }
+ command start   store.js read  → { data, version }       held by the run
+ each operation  store.js write(data, version) → { version }
+                 another run wrote first → E_STATE_CONFLICT, the run stops
+```
+
+Without `state` in `steier.json`, the store is `state.json`, and its version is the file's SHA-256. A store folder runs like a driver, one sandbox per call. The lock and secrets stay local. `docs/stores.md` is the contract.

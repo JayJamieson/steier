@@ -59,7 +59,7 @@ secret set <name>             store a secret for the stage, read from stdin
 abort                         ask the run holding the stage lock to stop
 ```
 
-Every command takes `--dir` and `--json`. Commands that use a stage take `--stage`, which defaults to `dev`. steier keeps state, secrets and locks under `.steier/`. A secret set in `STEIER_SECRET_<NAME>` takes precedence over the stored one.
+Every command takes `--dir` and `--json`. Commands that use a stage take `--stage`, which defaults to `dev`. steier keeps state, secrets and locks under `.steier/`, or state in the store `steier.json` names. A secret set in `STEIER_SECRET_<NAME>` takes precedence over the stored one.
 
 ## Providers
 
@@ -69,7 +69,7 @@ Slicer, in `providers/slicer`, is the first provider. See `docs/providers.md` to
 
 ## Limitations
 
-- State is local to one machine.
+- State is local to one machine unless `steier.json` names a state store. Locks and secrets are always local, so two machines can still run apply on one stage at once. A store's compare-and-swap stops whichever saves second.
 - Providers must be copied into the project. steier does not fetch them, and there is no lock file to pin them.
 - Entry files are JavaScript, not TypeScript.
 - Stage locks need a Unix system.
@@ -79,6 +79,7 @@ Slicer, in `providers/slicer`, is the first provider. See `docs/providers.md` to
 - `docs/reference.md` covers what a program can say. `steier reference` prints it.
 - `docs/how-it-works.md` covers how plan and apply work.
 - `docs/providers.md` covers writing a provider.
+- `docs/stores.md` covers keeping state somewhere other than `.steier/`.
 
 The API design is inspired by Thermite.
 
