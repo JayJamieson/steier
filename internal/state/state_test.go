@@ -3,7 +3,9 @@
 package state
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -138,6 +140,81 @@ func TestConflict(t *testing.T) {
 	}
 	if err := again.Drop(ctx, "a"); err != nil {
 		t.Errorf("a State that read the latest version could not write: %v", err)
+	}
+}
+
+// memStore is a Store in memory, with a counter for a version.
+type memStore struct {
+	data    []byte
+	version string
+}
+
+func (m *memStore) Read(context.Context) ([]byte, string, error) { return m.data, m.version, nil }
+
+func (m *memStore) Write(_ context.Context, data []byte, ifVersion string) (string, error) {
+	if ifVersion != m.version {
+		return "", ErrConflict
+	}
+	m.data, m.version = data, m.version+"+"
+	return m.version, nil
+}
+
+func TestConfiguredStore(t *testing.T) {
+	w := initProject(t)
+	ctx := context.Background()
+	w.Project.State = &StateConfig{Store: "./stores/mem", Config: json.RawMessage(`{"bucket":"b"}`)}
+	if err := w.save(); err != nil {
+		t.Fatal(err)
+	}
+	compact := func(b []byte) string {
+		var out bytes.Buffer
+		_ = json.Compact(&out, b)
+		return out.String()
+	}
+	w, err := Open(w.Dir)
+	if err != nil || w.Project.State == nil || compact(w.Project.State.Config) != `{"bucket":"b"}` {
+		t.Fatalf("Open = %+v, %v", w, err)
+	}
+	dev, _ := w.Stage("dev")
+	if _, err := dev.Load(ctx); err == nil || !strings.Contains(err.Error(), "nothing can load it") {
+		t.Errorf("Load with no StoreLoader = %v", err)
+	}
+	stores := map[string]*memStore{}
+	w.LoadStore = func(dir string, config json.RawMessage, env provider.Env) (Store, error) {
+		if dir != filepath.Join(w.Dir, "stores", "mem") || compact(config) != `{"bucket":"b"}` || env.Project != "lab" || env.Dir != w.Dir || env.Secrets == nil {
+			t.Errorf("LoadStore(%s, %s, %+v)", dir, config, env)
+		}
+		if stores[env.Stage] == nil {
+			stores[env.Stage] = &memStore{}
+		}
+		return stores[env.Stage], nil
+	}
+	_ = w.AddStage("prod")
+	prod, _ := w.Stage("prod")
+	s, err := prod.Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Record(ctx, "a", &Row{}, "providers/x"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(stores["prod"].data), `"a"`) {
+		t.Errorf("the store holds %s", stores["prod"].data)
+	}
+	if _, err := os.Stat(filepath.Join(w.Dir, ".steier", "stages", "prod", "state.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Error("a project with a store wrote state.json")
+	}
+	if n, err := w.RemoveStage(ctx, "prod", true); err != nil || n != 1 {
+		t.Fatalf("RemoveStage(force) = %d, %v", n, err)
+	}
+	var left State
+	if err := json.Unmarshal(stores["prod"].data, &left); err != nil || len(left.Rows) != 0 {
+		t.Errorf("RemoveStage left rows in the store: %s", stores["prod"].data)
+	}
+
+	_ = os.WriteFile(filepath.Join(w.Dir, ProjectFile), []byte(`{"name":"lab","stages":["dev"],"state":{"store":"stores/mem"}}`), 0o644)
+	if _, err := Open(w.Dir); err == nil || !strings.Contains(err.Error(), "must start with ./ or ../") {
+		t.Errorf("a store path without ./ = %v", err)
 	}
 }
 

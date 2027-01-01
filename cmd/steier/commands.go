@@ -32,8 +32,23 @@ type session struct {
 	rw     *rewrite.Rewriter
 }
 
-func (c *cli) open(ctx context.Context) (*session, error) {
+// workspace opens the project, able to load the state store it names.
+func (c *cli) workspace() (*state.Workspace, error) {
 	ws, err := state.Open(c.dir)
+	if err != nil {
+		return nil, err
+	}
+	ws.LoadStore = func(dir string, config json.RawMessage, env provider.Env) (state.Store, error) {
+		env.Log = c.log()
+		return jsdriver.LoadStore(dir, config, env)
+	}
+	return ws, nil
+}
+
+func (c *cli) log() *slog.Logger { return slog.New(slog.NewTextHandler(c.stderr, nil)) }
+
+func (c *cli) open(ctx context.Context) (*session, error) {
+	ws, err := c.workspace()
 	if err != nil {
 		return nil, err
 	}
@@ -54,7 +69,7 @@ func (c *cli) open(ctx context.Context) (*session, error) {
 		Stage:   stage.Name,
 		Dir:     ws.Dir,
 		Secrets: stage.Secrets(),
-		Log:     slog.New(slog.NewTextHandler(c.stderr, nil)),
+		Log:     c.log(),
 	}
 	eng := &engine.Engine{Rewriter: rw, Open: jsdriver.Load, Env: env}
 	return &session{ws: ws, stage: stage, state: st, rw: rw, runner: &apply.Runner{Engine: eng, State: st}}, nil
@@ -137,7 +152,7 @@ func cmdStage(ctx context.Context, c *cli, args []string) int {
 	if len(args) == 0 {
 		return usageError(c, "stage needs new <name>, ls or rm <name>")
 	}
-	ws, err := state.Open(c.dir)
+	ws, err := c.workspace()
 	if err != nil {
 		return c.errorf("%v", err)
 	}
@@ -404,7 +419,7 @@ func cmdRefresh(ctx context.Context, c *cli, args []string) int {
 }
 
 func cmdStatus(ctx context.Context, c *cli, args []string) int {
-	ws, err := state.Open(c.dir)
+	ws, err := c.workspace()
 	if err != nil {
 		return c.errorf("%v", err)
 	}
@@ -547,7 +562,7 @@ func cmdSecret(ctx context.Context, c *cli, args []string) int {
 	if len(args) != 2 || args[0] != "set" {
 		return usageError(c, "usage: steier secret set <name>, with the value on stdin")
 	}
-	ws, err := state.Open(c.dir)
+	ws, err := c.workspace()
 	if err != nil {
 		return c.errorf("%v", err)
 	}
@@ -577,7 +592,7 @@ func cmdSecret(ctx context.Context, c *cli, args []string) int {
 }
 
 func cmdAbort(ctx context.Context, c *cli, args []string) int {
-	ws, err := state.Open(c.dir)
+	ws, err := c.workspace()
 	if err != nil {
 		return c.errorf("%v", err)
 	}

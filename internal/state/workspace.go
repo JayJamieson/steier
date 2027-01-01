@@ -14,6 +14,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/JayJamieson/steier/internal/provider"
 )
 
 // ProjectFile is the name of the committed project file.
@@ -30,14 +32,32 @@ var template []byte
 
 // Project is what steier.json holds.
 type Project struct {
-	Name   string   `json:"name"`
-	Stages []string `json:"stages"`
+	Name   string       `json:"name"`
+	Stages []string     `json:"stages"`
+	State  *StateConfig `json:"state,omitempty"`
 }
+
+// StateConfig names the store that keeps every stage's state. Without one,
+// each stage keeps it in .steier/stages/<stage>/state.json.
+type StateConfig struct {
+	// Store is the store folder's path relative to the project, starting
+	// with ./ or ../.
+	Store string `json:"store"`
+	// Config reaches the store with secret handles in place.
+	Config json.RawMessage `json:"config,omitempty"`
+}
+
+// StoreLoader opens the store folder dir for one stage. env names the
+// project, stage and directory, and resolves the secret handles in config.
+type StoreLoader func(dir string, config json.RawMessage, env provider.Env) (Store, error)
 
 // Workspace is an opened project directory.
 type Workspace struct {
 	Dir     string // absolute
 	Project Project
+	// LoadStore opens the store steier.json names. A project that names
+	// one cannot load a stage's state without it.
+	LoadStore StoreLoader
 }
 
 var validStage = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
@@ -111,6 +131,9 @@ func Open(dir string) (*Workspace, error) {
 	if w.Project.Name == "" {
 		return nil, fmt.Errorf("%s has no name", ProjectFile)
 	}
+	if c := w.Project.State; c != nil && !strings.HasPrefix(c.Store, "./") && !strings.HasPrefix(c.Store, "../") {
+		return nil, fmt.Errorf("%s: the state store path %q must start with ./ or ../", ProjectFile, c.Store)
+	}
 	return w, nil
 }
 
@@ -125,7 +148,7 @@ func (w *Workspace) Stage(name string) (*Stage, error) {
 		return nil, fmt.Errorf("project %s has no stage %s (it has %s). steier stage new %s creates it",
 			w.Project.Name, name, strings.Join(w.Project.Stages, ", "), name)
 	}
-	return &Stage{Name: name, Project: w.Project.Name, dir: filepath.Join(w.Dir, Dir, "stages", name)}, nil
+	return &Stage{Name: name, Project: w.Project.Name, ws: w, dir: filepath.Join(w.Dir, Dir, "stages", name)}, nil
 }
 
 // AddStage adds a stage to steier.json.
@@ -142,7 +165,8 @@ func (w *Workspace) AddStage(name string) error {
 
 // RemoveStage removes a stage from steier.json and deletes its local state
 // and secrets. It refuses a stage whose state holds resources unless force
-// is set, and then forgets them without deleting anything live.
+// is set, and then forgets them without deleting anything live, emptying
+// the state in its store.
 func (w *Workspace) RemoveStage(ctx context.Context, name string, force bool) (forgotten int, err error) {
 	st, err := w.Stage(name)
 	if err != nil {
@@ -160,21 +184,51 @@ func (w *Workspace) RemoveStage(ctx context.Context, name string, force bool) (f
 	if n := s.Len(); n > 0 && !force {
 		return 0, fmt.Errorf("stage %s holds %d resource(s). steier destroy --stage %s deletes them first, or --force forgets them and deletes nothing", name, n, name)
 	}
+	n := s.Len()
+	if n > 0 {
+		// A store outside .steier outlives the directory removed below, and
+		// a stage added again by the same name would find the rows.
+		if err := s.clear(ctx); err != nil {
+			return 0, err
+		}
+	}
 	w.Project.Stages = slices.DeleteFunc(w.Project.Stages, func(s string) bool { return s == name })
 	if err := w.save(); err != nil {
 		return 0, err
 	}
-	return s.Len(), os.RemoveAll(st.dir)
+	return n, os.RemoveAll(st.dir)
 }
 
-// Stage is one stage's local files.
+// Stage is one stage: its state, through the project's store, and its
+// local files.
 type Stage struct {
 	Name    string
 	Project string
+	ws      *Workspace
 	dir     string
 }
 
-// Load reads the stage's state.
+// Load reads the stage's state from the project's store.
 func (s *Stage) Load(ctx context.Context) (*State, error) {
-	return loadState(ctx, fileStore{filepath.Join(s.dir, "state.json")})
+	store, err := s.store()
+	if err != nil {
+		return nil, err
+	}
+	return loadState(ctx, store)
+}
+
+func (s *Stage) store() (Store, error) {
+	c := s.ws.Project.State
+	if c == nil {
+		return fileStore{filepath.Join(s.dir, "state.json")}, nil
+	}
+	if s.ws.LoadStore == nil {
+		return nil, fmt.Errorf("%s names the state store %s, and nothing can load it here", ProjectFile, c.Store)
+	}
+	env := provider.Env{Project: s.Project, Stage: s.Name, Dir: s.ws.Dir, Secrets: s.Secrets()}
+	store, err := s.ws.LoadStore(filepath.Join(s.ws.Dir, filepath.FromSlash(c.Store)), c.Config, env)
+	if err != nil {
+		return nil, fmt.Errorf("the state store %s in %s: %w", c.Store, ProjectFile, err)
+	}
+	return store, nil
 }
