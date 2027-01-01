@@ -7,8 +7,8 @@
 package state
 
 import (
+	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -37,12 +37,15 @@ type Row struct {
 	Drifted bool `json:"drifted,omitempty"`
 }
 
-// State is one stage's rows, saved to disk after every change so an
+// State is one stage's rows, saved to its Store after every change so an
 // interrupted run loses at most the operation in flight. It is safe for
 // concurrent use.
 type State struct {
-	mu      sync.Mutex
-	path    string
+	mu    sync.Mutex
+	store Store
+	// stored is the store's version of the document this State last read
+	// or wrote.
+	stored  string
 	Version int             `json:"version"`
 	LastGen int64           `json:"lastGen"`
 	Rows    map[string]*Row `json:"rows"`
@@ -52,17 +55,18 @@ type State struct {
 	Providers map[string]string `json:"providers,omitempty"`
 }
 
-func loadState(path string) (*State, error) {
-	s := &State{path: path, Version: 1, Rows: map[string]*Row{}, Providers: map[string]string{}}
-	b, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
+func loadState(ctx context.Context, store Store) (*State, error) {
+	s := &State{store: store, Version: 1, Rows: map[string]*Row{}, Providers: map[string]string{}}
+	b, version, err := store.Read(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("reading the state: %w", err)
+	}
+	s.stored = version
+	if b == nil {
 		return s, nil
 	}
-	if err != nil {
-		return nil, err
-	}
 	if err := json.Unmarshal(b, s); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, fmt.Errorf("reading the state: %w", err)
 	}
 	if s.Rows == nil {
 		s.Rows = map[string]*Row{}
@@ -73,9 +77,16 @@ func loadState(path string) (*State, error) {
 	return s, nil
 }
 
-func (s *State) saveLocked() error {
+func (s *State) saveLocked(ctx context.Context) error {
 	b, _ := json.MarshalIndent(s, "", "  ")
-	return writeFileAtomic(s.path, b, 0o644)
+	// The change being saved has already happened. A run interrupted now
+	// still records it, or the next run would not know it exists.
+	version, err := s.store.Write(context.WithoutCancel(ctx), b, s.stored)
+	if err != nil {
+		return fmt.Errorf("saving the state: %w", err)
+	}
+	s.stored = version
+	return nil
 }
 
 // Get returns the row for key, or nil.
@@ -119,7 +130,7 @@ func (s *State) Snapshot() map[string]*Row {
 // Record stores r as the row just applied for key, by the provider loaded
 // from providerDir. It keeps the prior row's Gen, or takes a new one when
 // key has no row, and notes each dependency's current Gen.
-func (s *State) Record(key string, r *Row, providerDir string) error {
+func (s *State) Record(ctx context.Context, key string, r *Row, providerDir string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.Providers[r.Provider] = providerDir
@@ -136,23 +147,23 @@ func (s *State) Record(key string, r *Row, providerDir string) error {
 		}
 	}
 	s.Rows[key] = r
-	return s.saveLocked()
+	return s.saveLocked(ctx)
 }
 
 // Put stores r for key as it is.
-func (s *State) Put(key string, r *Row) error {
+func (s *State) Put(ctx context.Context, key string, r *Row) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.Rows[key] = r
-	return s.saveLocked()
+	return s.saveLocked(ctx)
 }
 
 // Drop forgets key.
-func (s *State) Drop(key string) error {
+func (s *State) Drop(ctx context.Context, key string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.Rows, key)
-	return s.saveLocked()
+	return s.saveLocked(ctx)
 }
 
 // ProviderDirs returns each recorded provider's folder, by name.

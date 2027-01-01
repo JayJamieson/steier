@@ -266,7 +266,7 @@ func (r *Runner) delete(ctx context.Context, key string, row *state.Row) error {
 	if err := p.Delete(ctx, provider.DeleteRequest{Env: r.Engine.Env, Type: row.Type, Key: key, Prior: priorOf(row)}); err != nil {
 		return err
 	}
-	return r.State.Drop(key)
+	return r.State.Drop(ctx, key)
 }
 
 func (r *Runner) applyOne(ctx context.Context, d engine.Decl) error {
@@ -294,7 +294,7 @@ func (r *Runner) applyOne(ctx context.Context, d engine.Decl) error {
 	if rel, err := filepath.Rel(r.Engine.Env.Dir, dir); err == nil {
 		dir = filepath.ToSlash(rel)
 	}
-	return r.State.Record(d.Key, &state.Row{Type: d.Type, Provider: d.Provider, Config: d.Config, Props: d.Props, Outputs: out.Outputs, Deps: d.Deps, Physical: out.Physical}, dir)
+	return r.State.Record(ctx, d.Key, &state.Row{Type: d.Type, Provider: d.Provider, Config: d.Config, Props: d.Props, Outputs: out.Outputs, Deps: d.Deps, Physical: out.Physical}, dir)
 }
 
 // Destroy deletes every row, dependents first.
@@ -361,7 +361,7 @@ func (r *Runner) Refresh(ctx context.Context, write bool) ([]RowHealth, error) {
 		case !rr.Exists:
 			h.Health = Gone
 			if write {
-				if err := r.State.Drop(k); err != nil {
+				if err := r.State.Drop(ctx, k); err != nil {
 					return out, err
 				}
 			}
@@ -373,7 +373,7 @@ func (r *Runner) Refresh(ctx context.Context, write bool) ([]RowHealth, error) {
 				if len(rr.Outputs) > 0 && string(rr.Outputs) != "null" {
 					next.Outputs = rr.Outputs
 				}
-				if err := r.State.Put(k, &next); err != nil {
+				if err := r.State.Put(ctx, k, &next); err != nil {
 					return out, err
 				}
 			}

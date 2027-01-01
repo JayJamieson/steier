@@ -47,7 +47,7 @@ func newFixture(t *testing.T) *fixture {
 	t.Cleanup(func() { rw.Close() })
 	fake := fakeprovider.New()
 	stage, _ := w.Stage("dev")
-	st, _ := stage.Load()
+	st, _ := stage.Load(ctx)
 	env := provider.Env{Project: "proj", Stage: "dev", Dir: w.Dir, Secrets: provider.StaticSecrets{"db": "s3cr3t-value"}}
 	f := &fixture{t: t, dir: w.Dir, fake: fake, stage: stage,
 		runner: &Runner{Engine: &engine.Engine{Rewriter: rw, Env: env, Open: func(string) (provider.Provider, error) { return fake, nil }}, State: st}}
@@ -120,7 +120,7 @@ func TestApplyConvergesAndIsIdempotent(t *testing.T) {
 	if !found {
 		t.Error("no function is live")
 	}
-	b, _ := os.ReadFile(f.stage.StateFile())
+	b, _ := os.ReadFile(filepath.Join(f.dir, ".steier", "stages", "dev", "state.json"))
 	if strings.Contains(string(b), "s3cr3t-value") || !strings.Contains(string(b), `"$secret": "secret:db"`) {
 		t.Errorf("state should hold the secret handle and never the value:\n%s", b)
 	}
