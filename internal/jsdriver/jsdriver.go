@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-// Package jsdriver loads a provider folder: a schema.json and an ES module
-// driver.js, run in ajar sandboxes with steier's platform modules.
+// Package jsdriver loads the JavaScript folders steier runs in ajar
+// sandboxes with its platform modules: a provider folder, with a schema.json
+// and an ES module driver.js, and a state store folder, with store.js (see
+// store.go).
 //
 // Every call runs in a fresh sandbox that is closed before the call returns,
 // so no state leaks from one resource to the next. The driver exports four
@@ -57,9 +59,17 @@ const (
 // CallTimeout bounds one driver call.
 const CallTimeout = 20 * time.Minute
 
+// folder is a folder of JavaScript modules that steier calls into: a
+// provider's driver or a state store.
+type folder struct {
+	dir   string
+	kind  string // "provider" or "store", for log lines
+	name  string
+	entry string
+}
+
 type driver struct {
-	dir    string
-	name   string
+	folder
 	schema provider.Schema
 }
 
@@ -77,7 +87,7 @@ func Load(dir string) (provider.Provider, error) {
 	if _, err := os.Stat(filepath.Join(dir, DriverFile)); err != nil {
 		return nil, fmt.Errorf("provider %s has no %s: %w", s.Name, DriverFile, err)
 	}
-	return &driver{dir: dir, name: s.Name, schema: s}, nil
+	return &driver{folder: folder{dir: dir, kind: "provider", name: s.Name, entry: DriverFile}, schema: s}, nil
 }
 
 func (d *driver) Schema() provider.Schema { return d.schema }
@@ -133,7 +143,9 @@ func (d *driver) Read(ctx context.Context, req provider.ReadRequest) (json.RawMe
 	return out, err
 }
 
-func (d *driver) call(ctx context.Context, env provider.Env, fn string, input, output any) (err error) {
+// call runs fn from the folder's entry module in a fresh sandbox, closed
+// before call returns.
+func (f *folder) call(ctx context.Context, env provider.Env, fn string, input, output any) (err error) {
 	if env.Secrets == nil {
 		env.Secrets = provider.StaticSecrets{}
 	}
@@ -143,19 +155,19 @@ func (d *driver) call(ctx context.Context, env provider.Env, fn string, input, o
 		log = slog.New(slog.DiscardHandler)
 	}
 	cfg := sandbox.Config{
-		Source:      source.Dir(d.dir),
+		Source:      source.Dir(f.dir),
 		Globals:     globals,
 		CallTimeout: CallTimeout,
-		Log:         log.With("provider", d.name),
-		Name:        d.name + "." + fn,
+		Log:         log.With(f.kind, f.name),
+		Name:        f.name + "." + fn,
 	}
 	if dir := os.Getenv(JournalEnv); dir != "" {
-		f, err := os.CreateTemp(dir, d.name+"-"+fn+"-*.jsonl")
+		j, err := os.CreateTemp(dir, f.name+"-"+fn+"-*.jsonl")
 		if err != nil {
 			return err
 		}
-		defer f.Close()
-		cfg.Journal = f
+		defer j.Close()
+		cfg.Journal = j
 	}
 	sb, err := sandbox.New(cfg)
 	if err != nil {
@@ -166,7 +178,7 @@ func (d *driver) call(ctx context.Context, env provider.Env, fn string, input, o
 			err = cerr
 		}
 	}()
-	if err := sb.Load(ctx, DriverFile); err != nil {
+	if err := sb.Load(ctx, f.entry); err != nil {
 		return scriptError(err)
 	}
 	in, err := json.Marshal(input)
