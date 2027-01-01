@@ -10,8 +10,9 @@
 import { request } from "steier:http";
 import * as fs from "steier:fs";
 
-function typed(tag, message) {
-  return Object.assign(new Error(message), { tag });
+// steier reports an error whose name is an E_ code with that code.
+function coded(code, message) {
+  return Object.assign(new Error(message), { name: code });
 }
 
 // The daemon waits for the VM's agent, or its userdata, before it answers.
@@ -21,7 +22,7 @@ const GIB = 1024 * 1024 * 1024;
 
 function slicerClient(config) {
   const url = config?.url ?? "";
-  if (url === "") throw typed("slicer.Config", "the slicer provider needs config.url: the daemon's unix socket path or http(s) URL");
+  if (url === "") throw coded("E_SLICER_CONFIG", "the slicer provider needs config.url: the daemon's unix socket path or http(s) URL");
   const socket = url.startsWith("/") || url.startsWith("./") ? url : undefined;
   const base = socket ? "http://slicer" : url.replace(/\/+$/, "");
   const auth = config.token ? { Authorization: { $join: ["Bearer ", config.token] } } : {};
@@ -39,7 +40,7 @@ function slicerClient(config) {
     });
   }
   const text = (r) => (typeof r.body === "string" ? r.body : JSON.stringify(r.body)).trim();
-  const failed = (what, r) => typed("slicer.API", `${what}: ${r.status} ${text(r)}`);
+  const failed = (what, r) => coded("E_SLICER_API", `${what}: ${r.status} ${text(r)}`);
   const ok = async (what, method, path, opts) => {
     const r = await call(method, path, opts);
     if (r.status !== 200 && r.status !== 201) throw failed(what, r);
@@ -63,7 +64,7 @@ function slicerClient(config) {
     async createVM({ group, cpus, ramGb, tags, userdata }) {
       if (!group) {
         const gs = await c.groups();
-        if (gs.length !== 1) throw typed("slicer.Config", `set config.group: the daemon has ${gs.length} host groups (${gs.map((g) => g.name).join(", ")})`);
+        if (gs.length !== 1) throw coded("E_SLICER_CONFIG", `set config.group: the daemon has ${gs.length} host groups (${gs.map((g) => g.name).join(", ")})`);
         group = gs[0].name;
       }
       const body = { persistent: true };
@@ -83,7 +84,7 @@ function slicerClient(config) {
       const r = await call("DELETE", `/hostgroup/${encodeURIComponent(group)}/nodes/${encodeURIComponent(hostname)}`, { response: "json" });
       if (r.status === 404) return;
       if (r.status !== 200) throw failed(`delete VM ${hostname}`, r);
-      if (r.body?.error) throw typed("slicer.API", `delete VM ${hostname}: ${r.body.error}`);
+      if (r.body?.error) throw coded("E_SLICER_API", `delete VM ${hostname}: ${r.body.error}`);
     },
     async exec(hostname, { command, uid = 0, cwd = "", env = {} }) {
       const query = { cmd: command, stdio: "text", uid: String(uid), gid: String(uid), shell: "/bin/bash", buffered: "true" };
@@ -93,7 +94,7 @@ function slicerClient(config) {
       const r = await ok(`exec on ${hostname}`, "POST", `${vm(hostname)}/exec`, { query, response: "json" });
       // Output must arrive as text: steier replaces secrets in text before
       // it reaches this VM, and could not inside base64.
-      if (r.encoding && r.encoding !== "text") throw typed("slicer.API", `exec on ${hostname} returned ${r.encoding} output, not text`);
+      if (r.encoding && r.encoding !== "text") throw coded("E_SLICER_API", `exec on ${hostname} returned ${r.encoding} output, not text`);
       return { exitCode: r.exit_code ?? 0, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
     },
     async upload(hostname, path, body, uid = 0, mode = "") {
@@ -165,7 +166,7 @@ const types = {
     async apply({ props, config }) {
       const r = await slicerClient(config).exec(props.vm, { command: props.run, uid: props.uid ?? 0, cwd: props.cwd ?? "", env: props.env ?? {} });
       if (r.exitCode !== 0 && !props.allowFailure) {
-        throw typed("slicer.ExecFailed", `exit ${r.exitCode}: ${(r.stderr || r.stdout).trim().slice(-800)}`);
+        throw coded("E_EXEC_FAILED", `exit ${r.exitCode}: ${(r.stderr || r.stdout).trim().slice(-800)}`);
       }
       return { physical: props.vm, outputs: { exitCode: r.exitCode, stdout: r.stdout } };
     },
@@ -215,7 +216,7 @@ const types = {
 
 function typeOf(name) {
   const t = types[name];
-  if (!t) throw typed("slicer.UnknownType", `the slicer provider has no type ${name}`);
+  if (!t) throw coded("E_UNKNOWN_TYPE", `the slicer provider has no type ${name}`);
   return t;
 }
 
@@ -236,8 +237,8 @@ export async function read({ type, config, args }) {
   if (type === "slicer.groups.getGroup") {
     const groups = await slicerClient(config).groups();
     const g = groups.find((x) => x.name === args.name);
-    if (!g) throw typed("E_NOT_FOUND", `no host group ${args.name}; there are ${groups.map((x) => x.name).join(", ")}`);
+    if (!g) throw coded("E_NOT_FOUND", `no host group ${args.name}; there are ${groups.map((x) => x.name).join(", ")}`);
     return g;
   }
-  throw typed("slicer.UnknownRead", `the slicer provider has no read ${type}`);
+  throw coded("E_UNKNOWN_TYPE", `the slicer provider has no read ${type}`);
 }

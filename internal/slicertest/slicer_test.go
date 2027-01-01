@@ -111,7 +111,10 @@ func TestSlicerProvider(t *testing.T) {
 		t.Errorf("read = %s, %v", g, err)
 	}
 	bad := json.RawMessage(`{"url":"` + fake.Socket + `","token":"wrong"}`)
-	if _, err := p.Read(ctx, provider.ReadRequest{Env: env, Type: "slicer.groups.getGroup", Config: bad, Args: json.RawMessage(`{"name":"vm"}`)}); err == nil || !strings.Contains(err.Error(), "401") {
+	if _, err := p.Read(ctx, provider.ReadRequest{Env: env, Type: "slicer.groups.getGroup", Config: bad, Args: json.RawMessage(`{"name":"vm"}`)}); provider.Code(err) != "E_SLICER_API" || !strings.Contains(err.Error(), "401") {
 		t.Errorf("a wrong token = %v", err)
+	}
+	if _, err := p.Read(ctx, provider.ReadRequest{Env: env, Type: "slicer.groups.getGroup", Config: config, Args: json.RawMessage(`{"name":"gpu"}`)}); provider.Code(err) != "E_NOT_FOUND" || err.Error() != "no host group gpu; there are vm" {
+		t.Errorf("a missing group = %q (%s)", err, provider.Code(err))
 	}
 }

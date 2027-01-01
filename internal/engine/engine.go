@@ -390,7 +390,11 @@ func (e *Engine) read(ctx context.Context, proj *Project, r ReadReq) ReadResult 
 	}
 	val, err := p.Read(ctx, provider.ReadRequest{Env: e.Env, Type: r.Type, Config: r.Config, Args: r.Args})
 	if err != nil {
-		return ReadResult{Error: &Failure{"E_READ", err.Error()}}
+		code := provider.Code(err)
+		if code == "" {
+			code = "E_READ"
+		}
+		return ReadResult{Error: &Failure{code, err.Error()}}
 	}
 	return ReadResult{Value: val}
 }

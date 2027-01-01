@@ -35,6 +35,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"time"
 
 	"github.com/JayJamieson/ajar/platform"
@@ -185,14 +186,21 @@ func (d *driver) call(ctx context.Context, env provider.Env, fn string, input, o
 	return nil
 }
 
+var codeName = regexp.MustCompile(`^E_[A-Z0-9_]+$`)
+
 // scriptError keeps what the driver threw and drops the JavaScript stack.
+// An error named with an E_ code carries that code.
 func scriptError(err error) error {
 	var se *sandbox.ScriptError
-	if errors.As(err, &se) {
-		if se.Name == "" || se.Name == "Error" {
-			return errors.New(se.Message)
-		}
+	if !errors.As(err, &se) {
+		return err
+	}
+	switch {
+	case codeName.MatchString(se.Name):
+		return provider.Errorf(se.Name, "%s", se.Message)
+	case se.Name == "" || se.Name == "Error":
+		return errors.New(se.Message)
+	default:
 		return fmt.Errorf("%s: %s", se.Name, se.Message)
 	}
-	return err
 }

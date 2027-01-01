@@ -144,6 +144,9 @@ func TestEndToEnd(t *testing.T) {
 	e.want(0, []string{"schema", "slicer.vm.File"}, `"secretOk": true`)
 	e.want(1, []string{"schema", "nope"}, "names no provider nope")
 	e.write("files/index.html", fixture(t, "files/index.html"))
+	e.write("steier.js", program+"slicer.groups.getGroup({ name: \"gpu\" })\n")
+	e.want(1, []string{"plan"}, "E_NOT_FOUND", "no host group gpu; there are vm")
+	e.write("steier.js", program)
 
 	r := e.want(0, []string{"apply", "--yes"}, "converged", "+   slicer.vm.VM:web  done", "+   slicer.vm.Download:copy  done")
 	if n := len(e.rows()); n != 4 {
