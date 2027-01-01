@@ -148,3 +148,13 @@ func TestSecrets(t *testing.T) {
 		t.Errorf("Redact = %q", got)
 	}
 }
+
+func TestHelloExampleIsTheInitTemplate(t *testing.T) {
+	hello, err := os.ReadFile("../../examples/hello/steier.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(hello) != string(template) {
+		t.Error("examples/hello/steier.js and the init template differ; keep them the same")
+	}
+}

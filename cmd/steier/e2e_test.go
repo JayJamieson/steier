@@ -21,6 +21,7 @@ type e2e struct {
 	bin      string
 	dir      string
 	journals string
+	env      []string
 	seen     bytes.Buffer // every byte any command printed
 }
 
@@ -44,6 +45,7 @@ func (e *e2e) run(stdin string, args ...string) result {
 	e.t.Helper()
 	cmd := exec.Command(e.bin, append(args, "--dir", e.dir)...)
 	cmd.Env = append(os.Environ(), "SLICER_URL=fake", "STEIER_JOURNAL_DIR="+e.journals)
+	cmd.Env = append(cmd.Env, e.env...)
 	cmd.Stdin = strings.NewReader(stdin)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
@@ -258,4 +260,21 @@ func TestCommandLine(t *testing.T) {
 	e.want(0, []string{"schema"}, "slicer", "type  slicer.vm.VM", "read  slicer.groups.getGroup")
 	e.want(0, []string{"schema", "slicer.vm.File"}, `"secretOk": true`)
 	e.want(1, []string{"schema", "nope"}, "no provider nope")
+}
+
+func TestExamples(t *testing.T) {
+	bin := buildSteier(t)
+	for _, name := range []string{"hello", "lab", "decide"} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), name)
+			if err := os.CopyFS(dir, os.DirFS(filepath.Join("..", "..", "examples", name))); err != nil {
+				t.Fatal(err)
+			}
+			e := &e2e{t: t, bin: bin, dir: dir, journals: t.TempDir(), env: []string{"STEIER_SECRET_API_TOKEN=example-token"}}
+			e.want(0, []string{"plan"}, "+   slicer.vm.VM:")
+			e.want(0, []string{"apply", "--yes"}, "converged")
+			e.want(0, []string{"apply"}, "converged in 1 round(s)")
+			e.want(0, []string{"destroy", "--yes"}, "destroyed")
+		})
+	}
 }
