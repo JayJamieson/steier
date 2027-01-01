@@ -18,6 +18,7 @@ import (
 
 	"github.com/JayJamieson/steier/internal/slicertest"
 	"github.com/JayJamieson/steier/internal/state"
+	"github.com/JayJamieson/steier/internal/storetest"
 )
 
 const slicerToken = "e2e-slicer-token"
@@ -413,5 +414,62 @@ export const count = notes.note.count()
 	}
 	if strings.Contains(e.seen.String(), "notes-secret") {
 		t.Fatal("the token reached the output")
+	}
+}
+
+func TestExampleStore(t *testing.T) {
+	api := &notesAPI{notes: map[string]map[string]string{}}
+	notes := httptest.NewServer(api)
+	t.Cleanup(notes.Close)
+	store := storetest.New("state-secret")
+	stateSrv := httptest.NewServer(store)
+	t.Cleanup(stateSrv.Close)
+	e := &e2e{t: t, bin: buildSteier(t), dir: filepath.Join(t.TempDir(), "shared"), journals: t.TempDir()}
+	e.want(0, []string{"init"}, "initialized project shared")
+	for dest, src := range map[string]string{"providers/notes": "example-provider/notes", "stores/http": "example-store/http"} {
+		if err := os.CopyFS(filepath.Join(e.dir, dest), os.DirFS(filepath.Join("..", "..", "docs", src))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.write("steier.json", `{"name": "shared", "stages": ["dev"],
+  "state": {"store": "./stores/http", "config": {"url": "`+stateSrv.URL+`", "token": {"$secret": "secret:state_token"}}}}
+`)
+	for name, value := range map[string]string{"notes_token": "notes-secret", "state_token": "state-secret"} {
+		if r := e.run(value+"\n", "secret", "set", name); r.code != 0 {
+			t.Fatalf("secret set %s: %+v", name, r)
+		}
+	}
+	e.write("steier.js", `const notes = steier.provider("./providers/notes", { url: "`+notes.URL+`", token: steier.secret("notes_token") })
+notes.note.Note("welcome", { title: "Welcome", body: "hello" })
+`)
+	e.want(0, []string{"apply", "--yes"}, "converged")
+	doc, ok := store.Doc("/shared/dev")
+	if !ok || !strings.Contains(doc, `"notes.note.Note:welcome"`) {
+		t.Fatalf("the state server holds %q", doc)
+	}
+	if _, err := os.Stat(filepath.Join(e.dir, ".steier", "stages", "dev", "state.json")); !os.IsNotExist(err) {
+		t.Errorf("state.json was written: %v", err)
+	}
+	e.want(0, []string{"apply"}, "converged in 1 round(s)")
+	if again, _ := store.Doc("/shared/dev"); again != doc {
+		t.Errorf("a second apply changed the state:\n%s\nthen\n%s", doc, again)
+	}
+	e.want(0, []string{"status"}, "1 resource(s)", "notes.note.Note:welcome")
+
+	e.want(0, []string{"destroy", "--yes"}, "destroyed")
+	if d, _ := store.Doc("/shared/dev"); len(api.held()) != 0 || strings.Contains(d, "welcome") {
+		t.Fatalf("destroy left notes %v and the state %s", api.held(), d)
+	}
+	if strings.Contains(e.seen.String(), "state-secret") {
+		t.Fatal("the state token reached the output")
+	}
+	if writes, _ := filepath.Glob(filepath.Join(e.journals, "http-write-*.jsonl")); len(writes) == 0 {
+		t.Error("no journal of a store write")
+	}
+	files, _ := filepath.Glob(filepath.Join(e.journals, "*.jsonl"))
+	for _, f := range files {
+		if b, _ := os.ReadFile(f); strings.Contains(string(b), "state-secret") {
+			t.Errorf("%s holds the state token's value", filepath.Base(f))
+		}
 	}
 }
