@@ -275,7 +275,9 @@ func assetHash(dir, rel string) (string, error) {
 	}
 	defer root.Close()
 	st, err := root.Stat(rel)
-	if err != nil {
+	if pe, ok := errors.AsType[*fs.PathError](err); ok {
+		return "", fmt.Errorf("asset %s: %v", rel, pe.Err)
+	} else if err != nil {
 		return "", err
 	}
 	if st.IsDir() {
