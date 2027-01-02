@@ -74,6 +74,14 @@ type Options struct {
 	RenamedFrom string `json:"renamedFrom,omitempty"`
 	// Timeouts bound each create, update and delete, over the type's own.
 	Timeouts provider.Timeouts `json:"timeouts,omitzero"`
+	// Retry is how many times a create, update or delete is tried when it
+	// fails with an error its provider declares transient.
+	Retry Retry `json:"retry,omitzero"`
+}
+
+// Retry is the retry option. Zero attempts is the default, one try.
+type Retry struct {
+	Attempts int `json:"attempts"`
 }
 
 // Decl is one resource the program declared in a pass.

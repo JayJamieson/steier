@@ -48,6 +48,9 @@ type Row struct {
 	// Timeouts is the timeouts option as last applied, so a delete after
 	// the program drops the resource still keeps to it.
 	Timeouts provider.Timeouts `json:"timeouts,omitzero"`
+	// Attempts is the retry option's attempts as last applied, or zero for
+	// one try.
+	Attempts int `json:"attempts,omitempty"`
 }
 
 // State is one stage's rows, saved to its Store after every change so an
