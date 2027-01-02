@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/JayJamieson/steier/internal/leakcheck"
 	"github.com/JayJamieson/steier/internal/provider"
@@ -221,5 +222,41 @@ func TestLoadChecksTheFolder(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(dir, SchemaFile), []byte(schema), 0o644)
 	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "driver.js") {
 		t.Errorf("a missing driver.js = %v", err)
+	}
+}
+
+// TestCallHonoursTheDeadline shows that a deadline on the call's context
+// ends a driver that is still waiting, with E_TIMEOUT, and that nothing the
+// call started outlives it.
+func TestCallHonoursTheDeadline(t *testing.T) {
+	leakcheck.Check(t)
+	dir := filepath.Join(t.TempDir(), "p")
+	_ = os.MkdirAll(dir, 0o755)
+	_ = os.WriteFile(filepath.Join(dir, SchemaFile), []byte(schema), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, DriverFile), []byte(`import { request } from "steier:http";
+export async function apply({ config }) {
+  if (config.url) await request({ url: config.url });
+  await new Promise((resolve) => setTimeout(resolve, 60_000));
+  return { physical: "x", outputs: {} };
+}
+`), 0o644)
+	p, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A server that never answers, so the request is in flight at the
+	// deadline too.
+	hung := make(chan struct{})
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-hung }))
+	t.Cleanup(hs.Close)
+	t.Cleanup(func() { close(hung) })
+	for _, url := range []string{"", hs.URL} {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		start := time.Now()
+		_, err = p.Apply(ctx, provider.ApplyRequest{Env: provider.Env{Dir: t.TempDir()}, Op: provider.Create, Type: "echo.echo.Thing", Key: "k", Config: json.RawMessage(`{"url":"` + url + `"}`), Props: json.RawMessage(`{}`)})
+		cancel()
+		if provider.Code(err) != "E_TIMEOUT" || time.Since(start) > 5*time.Second {
+			t.Errorf("a call past its deadline (url %q) = %v after %v", url, err, time.Since(start))
+		}
 	}
 }

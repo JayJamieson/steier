@@ -38,7 +38,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"time"
 
 	"github.com/JayJamieson/ajar/platform"
 	"github.com/JayJamieson/ajar/sandbox"
@@ -56,8 +55,10 @@ const (
 	DriverFile = "driver.js"
 )
 
-// CallTimeout bounds one driver call.
-const CallTimeout = 20 * time.Minute
+// CallTimeout bounds one driver call whose context has no deadline. A
+// deadline on the context bounds the call instead, so a timeout longer
+// than this one holds.
+const CallTimeout = provider.DefaultTimeout
 
 // folder is a folder of JavaScript modules that steier calls into: a
 // provider's driver or a state store.
@@ -161,6 +162,11 @@ func (f *folder) call(ctx context.Context, env provider.Env, fn string, input, o
 		Log:         log.With(f.kind, f.name),
 		Name:        f.name + "." + fn,
 	}
+	// ajar ends a call at the earlier of ctx's deadline and CallTimeout.
+	// A caller that sets a deadline has chosen the limit.
+	if _, ok := ctx.Deadline(); ok {
+		cfg.CallTimeout = 0
+	}
 	if dir := os.Getenv(JournalEnv); dir != "" {
 		j, err := os.CreateTemp(dir, f.name+"-"+fn+"-*.jsonl")
 		if err != nil {
@@ -179,7 +185,7 @@ func (f *folder) call(ctx context.Context, env provider.Env, fn string, input, o
 		}
 	}()
 	if err := sb.Load(ctx, f.entry); err != nil {
-		return scriptError(err)
+		return callError(fn, err)
 	}
 	in, err := json.Marshal(input)
 	if err != nil {
@@ -187,7 +193,7 @@ func (f *folder) call(ctx context.Context, env provider.Env, fn string, input, o
 	}
 	out, err := sb.Call(ctx, fn, in)
 	if err != nil {
-		return scriptError(err)
+		return callError(fn, err)
 	}
 	if output == nil {
 		return nil
@@ -199,6 +205,15 @@ func (f *folder) call(ctx context.Context, env provider.Env, fn string, input, o
 }
 
 var codeName = regexp.MustCompile(`^E_[A-Z0-9_]+$`)
+
+// callError is the error of a call to fn: E_TIMEOUT when it ran past its
+// deadline, or what scriptError makes of it.
+func callError(fn string, err error) error {
+	if errors.Is(err, sandbox.ErrDeadline) {
+		return provider.Errorf("E_TIMEOUT", "%s ran past its time limit", fn)
+	}
+	return scriptError(err)
+}
 
 // scriptError keeps what the driver threw and drops the JavaScript stack.
 // An error named with an E_ code carries that code.
