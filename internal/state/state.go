@@ -53,6 +53,10 @@ type Row struct {
 	Attempts int `json:"attempts,omitempty"`
 }
 
+// Version is the state document's version. Version 1 had no outputs,
+// reads or consumers, and loads as a stage that recorded none.
+const Version = 2
+
 // State is one stage's rows, saved to its Store after every change so an
 // interrupted run loses at most the operation in flight. It is safe for
 // concurrent use. One mutex guards the rows, the store's version and the
@@ -62,15 +66,30 @@ type State struct {
 	mu    sync.Mutex
 	store Store
 	// stored is the store's version of the document this State last read
-	// or wrote.
-	stored  string
-	Version int             `json:"version"`
-	LastGen int64           `json:"lastGen"`
-	Rows    map[string]*Row `json:"rows"`
+	// or wrote, and last is that document. tried is the last document whose
+	// write failed without a conflict, which may have been stored all the
+	// same. See merge.go.
+	stored      string
+	last, tried []byte
+	Version     int             `json:"version"`
+	LastGen     int64           `json:"lastGen"`
+	Rows        map[string]*Row `json:"rows"`
 	// Providers maps each provider's name to the folder it was loaded from,
 	// relative to the project, so refresh, destroy and the deletion of rows
 	// the program dropped can load it without the program.
 	Providers map[string]string `json:"providers,omitempty"`
+	// Outputs are the program's exports as of its last converged apply,
+	// for other stacks to read. nil means nothing is deployed: never
+	// applied, or destroyed.
+	Outputs json.RawMessage `json:"outputs,omitempty"`
+	// Reads are the other stacks this stage may hold a consumer record in.
+	// An apply adds to them before it records itself as a consumer, and
+	// sets them to what the program read once it converges.
+	Reads []StackRead `json:"reads,omitempty"`
+	// Consumers are the other stacks that read this one, by ConsumerKey.
+	// Their applies write it, through this stage's store. This stage's
+	// own runs never change it.
+	Consumers map[string]Consumer `json:"consumers,omitempty"`
 	// Lease is the stage lock of a run on a shared store, and nil when no
 	// run holds one. See lease.go.
 	Lease *Lease `json:"lease,omitempty"`
@@ -78,17 +97,20 @@ type State struct {
 }
 
 func loadState(ctx context.Context, store Store) (*State, error) {
-	s := &State{store: store, Version: 1, Rows: map[string]*Row{}, Providers: map[string]string{}}
+	s := &State{store: store, Version: Version, Rows: map[string]*Row{}, Providers: map[string]string{}}
 	b, version, err := store.Read(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("reading the state: %w", err)
 	}
-	s.stored, s.lease.doc = version, b
+	s.stored, s.last = version, b
 	if b == nil {
 		return s, nil
 	}
 	if err := json.Unmarshal(b, s); err != nil {
 		return nil, fmt.Errorf("reading the state: %w", err)
+	}
+	if s.Version > Version {
+		return nil, fmt.Errorf("reading the state: it is version %d, written by a newer steier. This one reads up to version %d", s.Version, Version)
 	}
 	if s.Rows == nil {
 		s.Rows = map[string]*Row{}
@@ -103,6 +125,7 @@ func (s *State) saveLocked(ctx context.Context) error {
 	// The change being saved has already happened. A run interrupted now
 	// still records it, or the next run would not know it exists, so the
 	// write ignores ctx's cancellation.
+	s.Version = Version
 	if err := s.writeLocked(ctx); err != nil {
 		return fmt.Errorf("saving the state: %w", err)
 	}
@@ -225,6 +248,7 @@ func (s *State) clear(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.Rows = map[string]*Row{}
+	s.Outputs, s.Reads, s.Consumers = nil, nil, nil
 	return s.saveLocked(ctx)
 }
 

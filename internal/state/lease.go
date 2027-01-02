@@ -3,7 +3,6 @@
 package state
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -85,94 +84,13 @@ type leaseRun struct {
 	// lost is why this State no longer holds the lease. Every later save
 	// fails with it.
 	lost error
-	// doc is the document as stored at the State's version. tried is the
-	// last document whose write failed without a conflict, which may have
-	// been stored all the same.
-	doc, tried []byte
 }
-
-// maxWrites bounds the writes of one save: steier abort can move the version
-// between a read and the write after it, but not forever.
-const maxWrites = 5
 
 // now is UTC, so a lease reads the same in every time zone.
 func now() time.Time { return time.Now().UTC() }
 
 func (s *State) holding() bool {
 	return s.lease.holder != "" && s.Lease != nil && s.Lease.Holder == s.lease.holder
-}
-
-// writeLocked stores the document at the State's version. While the State
-// holds a lease, every write renews it, and a conflict is rebased: when the
-// stored document is this run's last one but for the abort flag, or the one
-// a failed write stored all the same, the write is made again on top of it.
-// Any other conflict fails, and one whose stored lease is not this run's
-// loses the lease.
-func (s *State) writeLocked(ctx context.Context) error {
-	if s.lease.lost != nil {
-		return s.lease.lost
-	}
-	ctx = context.WithoutCancel(ctx)
-	// Expires stays what the store holds until a write stores a later one,
-	// so a holder whose renewals fail knows when its lease runs out.
-	var stored time.Time
-	if s.holding() {
-		stored = s.Lease.Expires
-	}
-	fail := func(err error) error {
-		if s.holding() {
-			s.Lease.Expires = stored
-		}
-		return err
-	}
-	for try := 1; ; try++ {
-		if s.holding() {
-			s.Lease.Expires = now().Add(s.lease.times.TTL)
-		}
-		b, _ := json.MarshalIndent(s, "", "  ")
-		version, err := s.store.Write(ctx, b, s.stored)
-		if err == nil {
-			s.stored, s.lease.doc, s.lease.tried = version, b, nil
-			return nil
-		}
-		if !errors.Is(err, ErrConflict) {
-			s.lease.tried = b
-			return fail(err)
-		}
-		if s.lease.holder == "" || try == maxWrites {
-			return fail(err)
-		}
-		cur, v, rerr := s.store.Read(ctx)
-		if rerr != nil {
-			return fail(fmt.Errorf("%w, and reading it again failed: %v", err, rerr))
-		}
-		if err := s.rebaseLocked(cur, v); err != nil {
-			return fail(err)
-		}
-	}
-}
-
-// rebaseLocked takes cur, stored at version, as the State's document if it
-// differs from this run's own only by steier abort.
-func (s *State) rebaseLocked(cur []byte, version string) error {
-	var t struct {
-		Lease *Lease `json:"lease"`
-	}
-	if err := json.Unmarshal(cur, &t); err != nil {
-		return fmt.Errorf("reading the state again: %w", err)
-	}
-	if t.Lease == nil || t.Lease.Holder != s.lease.holder {
-		s.lease.lost = lostTo(t.Lease, s.Lease)
-		return s.lease.lost
-	}
-	if !sameButAbort(cur, s.lease.doc) && !sameButAbort(cur, s.lease.tried) {
-		return fmt.Errorf("%w: something other than a steier run changed it, and kept this run's lease", ErrConflict)
-	}
-	s.stored, s.lease.doc, s.lease.tried = version, cur, nil
-	if t.Lease.Abort && s.Lease != nil {
-		s.Lease.Abort = true
-	}
-	return nil
 }
 
 func lostTo(other, mine *Lease) error {
@@ -184,24 +102,6 @@ func lostTo(other, mine *Lease) error {
 		return fmt.Errorf("%w: the stored state no longer holds this run's lease%s", ErrLockLost, until)
 	}
 	return fmt.Errorf("%w: %s took it over at %s%s", ErrLockLost, other, stamp(other.Acquired), until)
-}
-
-// sameButAbort reports whether the documents a and b hold the same state
-// and lease, whatever the lease's abort flag.
-func sameButAbort(a, b []byte) bool {
-	if a == nil || b == nil {
-		return false
-	}
-	var x, y State
-	if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
-		return false
-	}
-	if x.Lease != nil && y.Lease != nil {
-		x.Lease.Abort = y.Lease.Abort
-	}
-	xb, _ := json.Marshal(&x)
-	yb, _ := json.Marshal(&y)
-	return bytes.Equal(xb, yb)
 }
 
 func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }
@@ -219,8 +119,9 @@ func (s *State) takeLease(ctx context.Context, times LeaseTimes) (*Lease, error)
 	}
 	host, _ := os.Hostname()
 	s.Lease = &Lease{Holder: newHolder(), PID: os.Getpid(), Host: host, Acquired: at, Expires: at.Add(times.TTL)}
-	// With no holder set yet, a conflict is not rebased.
-	s.lease = leaseRun{times: times, doc: s.lease.doc}
+	// With no holder set yet, a conflict is rebased only over a foreign
+	// write. A lease another run took in between is a conflict.
+	s.lease = leaseRun{times: times}
 	if err := s.writeLocked(ctx); err != nil {
 		s.Lease = prior
 		if !errors.Is(err, ErrConflict) {
