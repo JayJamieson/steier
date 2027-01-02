@@ -19,7 +19,8 @@ import (
 )
 
 var schema = provider.Schema{
-	Name: "fake",
+	Name:      "fake",
+	Transient: []string{"E_RATE_LIMITED"},
 	Config: provider.Fields{
 		{Name: "region", Type: provider.String},
 		{Name: "apiKey", Type: provider.String, Secret: true},
@@ -90,11 +91,17 @@ type Provider struct {
 	next    int
 	calls   []string
 	stalled map[string]bool
+	failing map[string]failure
+}
+
+type failure struct {
+	code  string
+	times int
 }
 
 // New returns an empty fake.
 func New() *Provider {
-	return &Provider{schema: schema, live: map[string]*Resource{}, stalled: map[string]bool{}}
+	return &Provider{schema: schema, live: map[string]*Resource{}, stalled: map[string]bool{}, failing: map[string]failure{}}
 }
 
 func (p *Provider) Schema() provider.Schema { return p.schema }
@@ -117,6 +124,26 @@ func (p *Provider) Stall(key string, on bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.stalled[key] = on
+}
+
+// Fail makes the next times calls of Apply and Delete of key fail with
+// code. The fake's schema declares E_RATE_LIMITED transient.
+func (p *Provider) Fail(key, code string, times int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.failing[key] = failure{code, times}
+}
+
+// failed returns the error Fail set up for this call of key, if any. The
+// caller holds p.mu.
+func (p *Provider) failed(key string) error {
+	f := p.failing[key]
+	if f.times == 0 {
+		return nil
+	}
+	f.times--
+	p.failing[key] = f
+	return provider.Errorf(f.code, "fake: %s fails with %s", key, f.code)
 }
 
 // stall waits out a stalled call of key, and reports whether it did.
@@ -155,6 +182,9 @@ func (p *Provider) Apply(ctx context.Context, req provider.ApplyRequest) (provid
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.record(string(req.Op) + " " + req.Key)
+	if err := p.failed(req.Key); err != nil {
+		return provider.ApplyResult{}, err
+	}
 	tag := req.Env.Tag(req.Key)
 	id := ""
 	if req.Prior != nil {
@@ -216,6 +246,9 @@ func (p *Provider) Delete(ctx context.Context, req provider.DeleteRequest) error
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.record("delete " + req.Key)
+	if err := p.failed(req.Key); err != nil {
+		return err
+	}
 	delete(p.live, req.Prior.Physical)
 	return nil
 }
@@ -248,7 +281,7 @@ func (p *Provider) Tamper(physical, output string, value any) {
 }
 
 // Calls returns the Apply and Delete calls made so far, as "op key", in the
-// order they ran.
+// order they ran, failed ones included.
 func (p *Provider) Calls() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
