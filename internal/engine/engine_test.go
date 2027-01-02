@@ -227,7 +227,30 @@ steier.provider(steier.stage === "prod" ? "./fake-a" : "./fake-b")
 		t.Errorf("one version in prod = %v", err)
 	}
 	_, err = e.Load(ctx, dir, "dev")
-	if provider.Code(err) != "E_PROVIDER_VERSION_CONFLICT" || !strings.Contains(err.Error(), "steier.js:2:1") || !strings.Contains(err.Error(), "./fake-a and ./fake-b") {
+	if provider.Code(err) != "E_PROVIDER_VERSION_CONFLICT" || !strings.Contains(err.Error(), "steier.js:2:1") || !strings.Contains(err.Error(), "./fake-a and ./fake-b") || !strings.Contains(err.Error(), "steier.js:1:1 names the other") {
 		t.Errorf("two versions in dev = %v", err)
 	}
+
+	// Two refs of one repository are two versions too, and one ref named
+	// in two files is one.
+	e.Remote = pinnedAt{}
+	_ = os.WriteFile(filepath.Join(dir, "steier.js"), []byte(`import "./lib.js"
+steier.provider("github.com/acme/fake@v1")
+`), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "lib.js"), []byte(`steier.provider("github.com/acme/fake@v1")`), 0o644)
+	proj, err := e.Load(ctx, dir, "dev")
+	if err != nil || proj.Providers.Origin("fake").Source != "github.com/acme/fake@v1" {
+		t.Fatalf("one ref in two files = %v", err)
+	}
+	_ = os.WriteFile(filepath.Join(dir, "lib.js"), []byte(`steier.provider("github.com/acme/fake@v2")`), 0o644)
+	if _, err := e.Load(ctx, dir, "dev"); provider.Code(err) != "E_PROVIDER_VERSION_CONFLICT" || !strings.Contains(err.Error(), "steier.js:2:1") || !strings.Contains(err.Error(), "lib.js:1:1 names the other") {
+		t.Errorf("two refs = %v", err)
+	}
+}
+
+// pinnedAt pins every remote source to a commit named after its ref.
+type pinnedAt struct{}
+
+func (pinnedAt) Locate(ctx context.Context, src provider.Source) (string, provider.Origin, error) {
+	return "/cache/" + src.Ref, provider.Origin{Source: src.String(), Commit: "commit-" + src.Ref, SHA256: "sum-" + src.Ref}, nil
 }
