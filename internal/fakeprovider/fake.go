@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -83,20 +84,59 @@ type Resource struct {
 
 // Provider is the in-memory fake. The zero value is not ready; use New.
 type Provider struct {
-	mu    sync.Mutex
-	live  map[string]*Resource // by physical id
-	next  int
-	calls []string
+	schema  provider.Schema
+	mu      sync.Mutex
+	live    map[string]*Resource // by physical id
+	next    int
+	calls   []string
+	stalled map[string]bool
 }
 
 // New returns an empty fake.
-func New() *Provider { return &Provider{live: map[string]*Resource{}} }
+func New() *Provider {
+	return &Provider{schema: schema, live: map[string]*Resource{}, stalled: map[string]bool{}}
+}
 
-func (p *Provider) Schema() provider.Schema { return schema }
+func (p *Provider) Schema() provider.Schema { return p.schema }
+
+// SetTimeouts gives the type typ, such as "fake.s3.Bucket", timeouts in the
+// schema. Call it before steier reads the schema.
+func (p *Provider) SetTimeouts(typ string, t provider.Timeouts) {
+	types := maps.Clone(p.schema.Types)
+	name := strings.TrimPrefix(typ, "fake.")
+	ty := types[name]
+	ty.Timeouts = t
+	types[name] = ty
+	p.schema.Types = types
+}
+
+// Stall makes each Apply and Delete of key wait until its context ends, as
+// a call that runs past its timeout does, or lets them run again when on is
+// false.
+func (p *Provider) Stall(key string, on bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.stalled[key] = on
+}
+
+// stall waits out a stalled call of key, and reports whether it did.
+func (p *Provider) stall(ctx context.Context, key string) (bool, error) {
+	p.mu.Lock()
+	on := p.stalled[key]
+	p.mu.Unlock()
+	if !on {
+		return false, nil
+	}
+	<-ctx.Done()
+	return true, ctx.Err()
+}
 
 func (p *Provider) record(call string) { p.calls = append(p.calls, call) }
 
 func (p *Provider) Apply(ctx context.Context, req provider.ApplyRequest) (provider.ApplyResult, error) {
+	if ok, err := p.stall(ctx, req.Key); ok {
+		return provider.ApplyResult{}, err
+	}
 	var props struct {
 		Name  string         `json:"name"`
 		Tags  []string       `json:"tags"`
@@ -170,6 +210,9 @@ func (p *Provider) Refresh(ctx context.Context, req provider.RefreshRequest) (pr
 }
 
 func (p *Provider) Delete(ctx context.Context, req provider.DeleteRequest) error {
+	if ok, err := p.stall(ctx, req.Key); ok {
+		return err
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.record("delete " + req.Key)

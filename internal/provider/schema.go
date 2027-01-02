@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -101,6 +102,16 @@ func ParseDuration(s string) (time.Duration, error) {
 		return 0, fmt.Errorf("%q is not a duration: write whole numbers with units h, m, s or ms, such as \"30m\" or \"1h30m\"", s)
 	}
 	return d, nil
+}
+
+// TypeOf returns the type with the full name full, such as "slicer.vm.VM".
+func (s Schema) TypeOf(full string) (Type, bool) {
+	rest, ok := strings.CutPrefix(full, s.Name+".")
+	if !ok {
+		return Type{}, false
+	}
+	t, ok := s.Types[rest]
+	return t, ok
 }
 
 // Read is one read. Its result is whatever JSON Provider.Read returns.

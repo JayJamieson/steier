@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/JayJamieson/steier/internal/engine"
 	"github.com/JayJamieson/steier/internal/fakeprovider"
@@ -463,4 +464,46 @@ func TestSavedPlanApprovesAMoveAndAnUpdate(t *testing.T) {
 	if res.Status != Incomplete || !strings.Contains(res.Message, "update fake.s3.Bucket:assets") || f.runner.State.Get("fake.s3.Bucket:assets") == nil {
 		t.Errorf("apply past the approved move = %+v", res)
 	}
+}
+
+func TestTimeouts(t *testing.T) {
+	f := newFixture(t)
+	f.fake.SetTimeouts("fake.s3.Bucket", provider.Timeouts{Create: "200ms", Delete: "200ms"})
+	f.fake.Stall("fake.s3.Bucket:slow", true)
+	timedOut := func(src, limit string) {
+		t.Helper()
+		f.write(src)
+		start := time.Now()
+		res := f.apply(nil)
+		if res.Code != "E_TIMEOUT" || !strings.Contains(res.Message, "timeout of "+limit) || time.Since(start) > 3*time.Second {
+			t.Errorf("apply of a stalled call = %+v after %v, want E_TIMEOUT at %s", res, time.Since(start), limit)
+		}
+	}
+	// The type's own timeout, then the option over it, shorter and longer.
+	timedOut(`steier.provider("./fake").s3.Bucket("slow", { name: "slow" })`+"\n", "200ms")
+	timedOut(`steier.provider("./fake").s3.Bucket("slow", { name: "slow" }, { timeouts: { create: "50ms" } })`+"\n", "50ms")
+	start := time.Now()
+	timedOut(`steier.provider("./fake").s3.Bucket("slow", { name: "slow" }, { timeouts: { create: "400ms" } })`+"\n", "400ms")
+	if time.Since(start) < 400*time.Millisecond {
+		t.Errorf("the option's longer timeout ended the call after %v", time.Since(start))
+	}
+	if f.runner.State.Len() != 0 {
+		t.Errorf("a timed-out create left a row: %v", f.runner.State.Keys())
+	}
+
+	// The row keeps the option, so the delete of a resource the program
+	// dropped keeps to it.
+	f.fake.Stall("fake.s3.Bucket:slow", false)
+	f.write(`steier.provider("./fake").s3.Bucket("slow", { name: "slow" }, { timeouts: { delete: "50ms" } })` + "\n")
+	f.mustConverge()
+	if got := f.runner.State.Get("fake.s3.Bucket:slow").Timeouts; got.Delete != "50ms" {
+		t.Fatalf("the row keeps timeouts %+v", got)
+	}
+	f.fake.Stall("fake.s3.Bucket:slow", true)
+	timedOut(`steier.provider("./fake")`+"\n", "50ms")
+	if f.runner.State.Get("fake.s3.Bucket:slow") == nil {
+		t.Error("a timed-out delete dropped the row")
+	}
+	f.fake.Stall("fake.s3.Bucket:slow", false)
+	f.mustConverge()
 }
