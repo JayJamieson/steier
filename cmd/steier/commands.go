@@ -476,7 +476,7 @@ func cmdStatus(ctx context.Context, c *cli, args []string) int {
 	}
 	holder, err := stage.Holder(ctx)
 	if err != nil {
-		return c.errorf("%v", err)
+		return c.fail(err)
 	}
 	locked := holder != nil && holder.Live(time.Now())
 	type consumer struct {
