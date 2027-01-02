@@ -58,6 +58,9 @@ type Workspace struct {
 	// LoadStore opens the store steier.json names. A project that names
 	// one cannot load a stage's state without it.
 	LoadStore StoreLoader
+	// LeaseTimes is how a run keeps the stage lock of a state store. Tests
+	// shorten it.
+	LeaseTimes LeaseTimes
 }
 
 var validStage = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
@@ -172,15 +175,15 @@ func (w *Workspace) RemoveStage(ctx context.Context, name string, force bool) (f
 	if err != nil {
 		return 0, err
 	}
-	lock, err := st.Lock()
-	if err != nil {
-		return 0, err
-	}
-	defer lock.Close()
 	s, err := st.Load(ctx)
 	if err != nil {
 		return 0, err
 	}
+	lock, err := st.Lock(ctx, s)
+	if err != nil {
+		return 0, err
+	}
+	defer lock.Close()
 	if n := s.Len(); n > 0 && !force {
 		var protected []string
 		for _, k := range s.Keys() {

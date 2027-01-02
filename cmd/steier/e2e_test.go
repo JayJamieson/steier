@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -238,7 +239,8 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	dev, _ := ws.Stage("dev")
-	lock, err := dev.Lock()
+	devState, _ := dev.Load(context.Background())
+	lock, err := dev.Lock(context.Background(), devState)
 	if err != nil {
 		t.Fatal(err)
 	}

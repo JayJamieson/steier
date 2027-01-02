@@ -113,8 +113,8 @@ func (s *session) addRecorded() error {
 }
 
 // lock takes the stage lock and lets the runner hear steier abort.
-func (s *session) lock() (*state.Lock, error) {
-	l, err := s.stage.Lock()
+func (s *session) lock(ctx context.Context) (*state.Lock, error) {
+	l, err := s.stage.Lock(ctx, s.state)
 	if err != nil {
 		return nil, err
 	}
@@ -252,7 +252,7 @@ func cmdApply(ctx context.Context, c *cli, args []string) int {
 		return c.errorf("%v", err)
 	}
 	defer s.close()
-	lock, err := s.lock()
+	lock, err := s.lock(ctx)
 	if err != nil {
 		return c.errorf("%v", err)
 	}
@@ -329,7 +329,7 @@ func cmdDestroy(ctx context.Context, c *cli, args []string) int {
 		return c.errorf("%v", err)
 	}
 	defer s.close()
-	lock, err := s.lock()
+	lock, err := s.lock(ctx)
 	if err != nil {
 		return c.errorf("%v", err)
 	}
@@ -360,7 +360,7 @@ func cmdRefresh(ctx context.Context, c *cli, args []string) int {
 	}
 	defer s.close()
 	if c.write {
-		lock, err := s.lock()
+		lock, err := s.lock(ctx)
 		if err != nil {
 			return c.errorf("%v", err)
 		}
@@ -451,7 +451,10 @@ func cmdStatus(ctx context.Context, c *cli, args []string) int {
 			drifted++
 		}
 	}
-	locked := stage.Locked()
+	locked, err := stage.Locked(ctx)
+	if err != nil {
+		return c.errorf("%v", err)
+	}
 	var next []string
 	switch {
 	case locked:
@@ -603,7 +606,7 @@ func cmdAbort(ctx context.Context, c *cli, args []string) int {
 	if err != nil {
 		return c.errorf("%v", err)
 	}
-	ok, err := stage.RequestAbort()
+	ok, err := stage.RequestAbort(ctx)
 	if err != nil {
 		return c.errorf("%v", err)
 	}
