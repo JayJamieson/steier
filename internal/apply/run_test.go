@@ -420,6 +420,19 @@ fake.dns.Record("www", { name: "www", value: b.arn })
 	}
 }
 
+func TestRenamedFromOnANewStageCreates(t *testing.T) {
+	f := newFixture(t)
+	f.write(`steier.provider("./fake").s3.Bucket("media", { name: "media" }, { renamedFrom: "fake.s3.Bucket:assets" })` + "\n")
+	res := f.mustConverge()
+	if strings.Join(changed(res), ",") != "create fake.s3.Bucket:media" || f.runner.State.Get("fake.s3.Bucket:media") == nil {
+		t.Fatalf("apply = %+v", res)
+	}
+	again := f.mustConverge()
+	if len(changed(again)) != 0 {
+		t.Errorf("a second apply changed %v", changed(again))
+	}
+}
+
 func TestSavedPlanApprovesAMoveAndAnUpdate(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
