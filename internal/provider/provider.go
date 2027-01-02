@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"regexp"
 )
 
 // Provider manages the resource types its Schema declares.
@@ -227,6 +228,43 @@ func Fix(err error) string {
 	}
 	return ""
 }
+
+// locatedError carries where in the program an error is, as a file and
+// line, such as "steier.js:5".
+type locatedError struct {
+	at  string
+	err error
+}
+
+func (e *locatedError) Error() string { return e.err.Error() }
+func (e *locatedError) At() string    { return e.at }
+func (e *locatedError) Unwrap() error { return e.err }
+
+// WithAt attaches where in the program err is, a file and line from the
+// project. A location the rewriter writes, file:line:column, keeps its
+// file and line. It returns err when err is nil or at is empty.
+func WithAt(err error, at string) error {
+	if err == nil || at == "" {
+		return err
+	}
+	return &locatedError{FileLine(at), err}
+}
+
+// At returns the location of the first error in err's chain that has one,
+// or the empty string.
+func At(err error) string {
+	var l interface{ At() string }
+	if errors.As(err, &l) {
+		return l.At()
+	}
+	return ""
+}
+
+// FileLine drops the column of a location, file:line:column, and returns
+// any other location as it is.
+func FileLine(at string) string { return withColumn.ReplaceAllString(at, "$1") }
+
+var withColumn = regexp.MustCompile(`^(.*:\d+):\d+$`)
 
 // Code returns the code of the first error in err's chain that has one, or
 // the empty string.

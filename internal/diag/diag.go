@@ -95,13 +95,13 @@ func New(code, at, message, fix string, c Context) Diagnostic {
 	return Diagnostic{Code: code, At: at, Message: message, Fix: fix}
 }
 
-// FromError is the diagnostic for err: its code and fix, when it carries
-// them, and its first line as the message.
+// FromError is the diagnostic for err: its code, location and fix, when it
+// carries them, and its first line as the message.
 func FromError(err error, c Context) Diagnostic {
 	msg, _, _ := strings.Cut(err.Error(), "\n")
 	code := provider.Code(err)
 	msg = strings.TrimPrefix(msg, code+": ")
-	return New(code, "", msg, provider.Fix(err), c)
+	return New(code, provider.At(err), msg, provider.Fix(err), c)
 }
 
 // placeholder is a name a fix leaves to the reader, such as <stage>, which

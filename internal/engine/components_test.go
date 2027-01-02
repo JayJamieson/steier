@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -93,6 +94,8 @@ func TestComponentLocations(t *testing.T) {
 
 // TestComponentRules covers what a provider's components.js may not do,
 // and how a program may not call a component.
+var leadingAt = regexp.MustCompile(`^(\S+\.js:\d+):\d+: `)
+
 func TestComponentRules(t *testing.T) {
 	leakcheck.Check(t)
 	ctx := context.Background()
@@ -134,6 +137,11 @@ func TestComponentRules(t *testing.T) {
 		if provider.Code(err) != c.code || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%v: err = %v, want %s %q", c.files, err, c.code, c.want)
 		}
+		// An error that leads with its place carries the file and line as
+		// its at.
+		if m := leadingAt.FindStringSubmatch(c.want); m != nil && provider.At(err) != m[1] {
+			t.Errorf("%v: at = %q, want %q", c.files, provider.At(err), m[1])
+		}
 	}
 
 	for _, c := range []struct {
@@ -146,6 +154,7 @@ func TestComponentRules(t *testing.T) {
 		{`export function StaticSite(id, args, self) {}`, `steier.provider("./site").StaticSite("a", {}, {})`, "E_PROGRAM", "steier.js:1", "takes an ID and one object of arguments"},
 		{`export function StaticSite(id, args, self) { const f = steier.provider; f("./x") }`, program, "E_PROGRAM", "site/components.js:1", "call steier.provider directly"},
 		{`export function StaticSite(id, args, self) { self.Other("x", {}) }`, program, "E_UNKNOWN_TYPE", "site/components.js:1", "site has no type, read or component Other"},
+		{"export function StaticSite(id, args, self) {\n  return args.nope.title\n}", program, "E_PROGRAM", "site/components.js:2", "TypeError"},
 		{`export function StaticSite(id, args, self) { self.page.count() }`, program, "E_PROVIDER_NEEDS_CONFIG", "site/components.js:1", "site.page.count needs config url"},
 	} {
 		dir := t.TempDir()

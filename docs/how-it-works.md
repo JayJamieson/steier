@@ -294,11 +294,17 @@ Without `state` in `steier.json`, the store is `state.json`, and its version is 
    driver  throw E_OWNED "...\nfix: adopt it with { adopt: \"vm-3\" }"   the provider's own fix
    Go      provider.WithFix(err, fix)
  diag.New(code, at, message, fix)  → fix empty: the catalog's, with the stage filled in
+ load    rewrite.js returns { error: { code, at, message } }   E_SYNTAX where acorn stops, E_PROVIDER_SOURCE
+         each import from steier.js on, followed               E_IMPORT: not ./ or ../, or no .js file the load read
+         provider.WithAt(err, at)        → diag.FromError's at, the file and line
+ pass    an uncaught throw                → E_PROGRAM at the topmost frame of the program or a component (stackAt)
  plan --json    { plan, saved, diagnostics: [{ code, at, message, fix }] }   each rule a pass broke, previews too
                 plan: { complete, summary: { create: 7 }, changes, stop, previews, outputs }
  apply --json   { status, ..., diagnostics: [{ code, at, key, message, fix, blocked }] }  one per failed change
                 blocked: the keys left undone because they wait on it. A delete waits for its dependents
  terminal       the message, then "  fix: ..." under it
 ```
+
+The rewriter keeps every line of a file at its number, a template that spans lines included, so a stack through the rewritten code names the line the author wrote. A file nothing imports is rewritten, so a syntax error in it fails the load and `steier lock`, but its imports are not followed.
 
 A code with no catalog entry fails `TestEveryCodeHasAnEntry`, which reads every code in the source, and the Errors table of `docs/reference.md` is made from the catalog by `go test ./internal/diag -update`. An error with no code is `E_FAILED`.

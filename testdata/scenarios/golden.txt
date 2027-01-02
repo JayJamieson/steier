@@ -87,7 +87,7 @@
       complete, outputs={"outputs":{},"deps":[]}
 == 102-echo-secret-prop
    expect: LOAD ERROR: an output cannot echo a secret prop, whose value is always a handle. 
-   LOAD ERROR E_PROVIDER_LOAD steier.js:2:11: provider ./p: schema: net.Net output key echoes key, a secret prop: an output cannot hold a secret handle
+   LOAD ERROR E_PROVIDER_LOAD at steier.js:2: steier.js:2:11: provider ./p: schema: net.Net output key echoes key, a secret prop: an output cannot hold a secret handle
 == 103-read-typed
    expect: a complete plan. The read's args are known after apply, so its result is pending, typed by the schema's result: its string, number and list fields fit props of their types, an element is a pending string, and a spread of it flows field by field. 
       create  fake.s3.Bucket:assets props={"name":"assets"}  (steier.js:3)
@@ -369,10 +369,10 @@
       complete, outputs={"outputs":{},"deps":[]}
 == 63-component-import-escape
    expect: LOAD ERROR E_IMPORT at site/components.js:1: the import leaves the provider's folder. 
-   LOAD ERROR E_IMPORT site/components.js:1:1: ../../shared.js is outside the provider's folder. A component imports only the folder's own modules
+   LOAD ERROR E_IMPORT at site/components.js:1: site/components.js:1:1: ../../shared.js is outside the provider's folder. A component imports only the folder's own modules
 == 64-component-provider
    expect: LOAD ERROR E_PROVIDER_SOURCE at site/components.js:2: a component loads no provider. 
-   LOAD ERROR E_PROVIDER_SOURCE site/components.js:2:16: a provider's components load no provider. Pass the instances a component uses in its arguments
+   LOAD ERROR E_PROVIDER_SOURCE at site/components.js:2: site/components.js:2:16: a provider's components load no provider. Pass the instances a component uses in its arguments
 == 65-component-name-clash
    expect: LOAD ERROR E_PROVIDER_LOAD: the component site.page has the name of the service of site.page.Page. 
    LOAD ERROR E_PROVIDER_LOAD site/components.js: the component site.page has the name of a service of site, as in site.page.Page. Give one of them another name
@@ -540,6 +540,20 @@
       create  fake.lambda.Function:fn deps=fake.s3.Bucket:assets props={"code":{"$pending":"fake.s3.Bucket:assets.endpoint.host"},"size":{"$pending":"fake.s3.Bucket:assets.endpoint.port"},"env":{"$pending":"fake.s3.Bucket:assets.endpoint"},"bucket":{"$pending":"fake.s3.Bucket:assets.tags[0]"},"dbUrl":{"$secret":"secret:db"}}  (steier.js:4)
       create  fake.s3.Bucket:copy deps=fake.s3.Bucket:assets props={"name":"copy","tags":{"$pending":"fake.s3.Bucket:assets.tags"}}  (steier.js:5)
       complete, outputs={"outputs":{},"deps":[]}
+== 82-syntax
+   expect: LOAD ERROR E_SYNTAX at steier.js:5, the line the parser meets after the call missing its ). 
+   LOAD ERROR E_SYNTAX at steier.js:5: steier.js:5:1: Unexpected token
+== 83-component-syntax
+   expect: LOAD ERROR E_SYNTAX at site/components.js:2, the line of a provider's components that does not parse. 
+   LOAD ERROR E_SYNTAX at site/components.js:2: site/components.js:2:49: Unexpected token
+== 84-import
+   expect: LOAD ERROR E_IMPORT at steier.js:4: the project has no network.js. 
+   LOAD ERROR E_IMPORT at steier.js:4: steier.js:4:1: ./network.js is not a module of the program: the project has no network.js, outside hidden folders, out and node_modules
+== 85-program
+   expect: E_PROGRAM at steier.js:6: regions is not defined. The bucket declared before it is planned. 
+      create  fake.s3.Bucket:assets props={}  (steier.js:4)
+      create  fake.lambda.Function:api deps=fake.s3.Bucket:assets props={"bucket":{"$pending":"fake.s3.Bucket:assets.arn"}}  (steier.js:5)
+      E_PROGRAM at steier.js:6: ReferenceError: regions is not defined
 == 90-no-with
    expect: E_NO_WITH at line 4, after the bucket. The fix declares another instance with the region. 
       create  fake.s3.Bucket:assets props={}  (steier.js:3)
