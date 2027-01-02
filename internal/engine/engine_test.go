@@ -76,6 +76,8 @@ func TestRuleBreaksStopThePass(t *testing.T) {
 		`const f = steier.provider("./fake"); const a = f.s3.Bucket("a", {}); f.s3.Bucket("b", {}, a)`:                                "E_OPTION",
 		`const f = steier.provider("./fake"); const a = f.s3.Bucket("a", {}); f.s3.Bucket("b", {}, { dependsOn: [a.arn] })`:           "E_OPTION",
 		`const f = steier.provider("./fake"); const a = f.s3.Bucket("a", {}); f.s3.Bucket("b", {}, { dependsOn: [a], x: undefined })`: "E_OPTION",
+		`steier.provider("./fake").dns.Record("r", { name: "r", value: undefined })`:                                                  "E_MISSING_PROP",
+		`steier.provider("./fake").s3.Bucket("b", { name: undefined })`:                                                               "",
 	} {
 		pl := planDir(t, map[string]string{"steier.js": src}, "dev")
 		if st := pl.Pass.Stop; code == "" && st != nil || code != "" && (st == nil || st.Code != code) {

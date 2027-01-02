@@ -36,6 +36,8 @@ var catalog = []Entry{
 		Fix: "call a type as instance.<service>.<Type>(...); steier schema lists them"},
 	{Code: "E_UNKNOWN_PROP", When: "The type has no such prop, or the provider no such config key.",
 		Fix: "use one of the names the message lists"},
+	{Code: "E_MISSING_PROP", When: "A declaration leaves out a prop the schema marks `required`, or gives it `undefined`.",
+		Fix: "add the props the message lists"},
 	{Code: "E_NO_SUCH_ATTR", When: "The type has no such output.",
 		Fix: "read one of the outputs the message lists"},
 	{Code: "E_ID_DERIVED", When: "A resource's or component's ID is built from a resource output.",

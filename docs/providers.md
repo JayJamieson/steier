@@ -70,7 +70,7 @@ The flags on a field are:
 | `replace` | props | A change to this prop deletes the resource and creates it again. |
 | `secret` | props, config | The field takes a secret handle and refuses a literal (`E_SECRET_LITERAL`). |
 | `secretOk` | props, config | The field may hold a secret handle, alone or joined with text. Any other field refuses one (`E_SECRET_LEAK`). |
-| `required` | config | A type or read of an instance whose config lacks the field is `E_PROVIDER_NEEDS_CONFIG`. The instance's components work without it. |
+| `required` | config, props | A type or read of an instance whose config lacks the field is `E_PROVIDER_NEEDS_CONFIG`. The instance's components work without it. A declaration that leaves out the prop, or gives it `undefined`, is `E_MISSING_PROP`. |
 | `writeOnly` | props | The platform takes the prop and never gives it back, as a password. An adoption takes the program's value for it, and `import` leaves it out. |
 | `echo` | outputs | The output equals the named string prop, so the planner knows it before apply. |
 | `stable` | outputs | An update leaves the output unchanged, so it stays known while its resource updates. |

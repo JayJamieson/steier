@@ -155,9 +155,17 @@ func TestSchemaComponentsOnlyAndRequired(t *testing.T) {
 	if f, _ := s.Config.Get("url"); !f.Required {
 		t.Error("required did not decode")
 	}
+	s, err = ParseSchema([]byte(`{"name":"fake","types":{"a.B":{"props":{"p":{"type":"string","required":true}},"outputs":{}}}}`))
+	if err != nil {
+		t.Fatalf("a schema with a required prop: %v", err)
+	}
+	if f, _ := s.Types["a.B"].Props.Get("p"); !f.Required {
+		t.Error("a prop's required did not decode")
+	}
 	for bad, msg := range map[string]string{
 		`{"name":"site","config":{"url":{"type":"string"}}}`:                                             "no types or reads",
-		`{"name":"fake","types":{"a.B":{"props":{"p":{"type":"string","required":true}},"outputs":{}}}}`: "only a config field",
+		`{"name":"fake","types":{"a.B":{"props":{},"outputs":{"o":{"type":"string","required":true}}}}}`: "only a config field or a prop",
+		`{"name":"fake","types":{},"reads":{"a.b":{"args":{"x":{"type":"string","required":true}}}}}`:    "only a config field or a prop",
 	} {
 		if _, err := ParseSchema([]byte(bad)); err == nil || !strings.Contains(err.Error(), msg) {
 			t.Errorf("%s: err = %v, want %q", bad, err, msg)

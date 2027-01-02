@@ -169,9 +169,10 @@ type Field struct {
 	// SecretOK (props): the prop may hold a secret handle, alone or joined
 	// with text. Decode it into Text. Any other prop refuses one.
 	SecretOK bool `json:"secretOk,omitempty"`
-	// Required (config): a type or read of an instance whose config lacks
-	// the field is E_PROVIDER_NEEDS_CONFIG. The instance's components still
-	// work without it.
+	// Required (config, props): a type or read of an instance whose config
+	// lacks the field is E_PROVIDER_NEEDS_CONFIG, and the instance's
+	// components still work without it. A declaration without the prop is
+	// E_MISSING_PROP.
 	Required bool `json:"required,omitempty"`
 	// WriteOnly (props): the platform takes the prop and never gives it
 	// back, so an import cannot report it. An adoption takes the
@@ -271,7 +272,8 @@ var (
 // lowercase identifier, a field with no type, an echo that names no string
 // prop, a timeout that is not a duration, a transient code that is not an
 // E_ code, writeOnly on a field that is not a prop, required on a field
-// that is not config, or config on a provider with no types and no reads.
+// that is neither config nor a prop, or config on a provider with no types
+// and no reads.
 func (s Schema) Check() error {
 	if !validName.MatchString(s.Name) {
 		return fmt.Errorf("schema: name %q must be a lowercase identifier, such as \"slicer\"", s.Name)
@@ -287,8 +289,8 @@ func (s Schema) Check() error {
 			if f.WriteOnly && !strings.HasSuffix(where, ".props") {
 				return fmt.Errorf("schema: %s.%s is writeOnly, which only a prop can be", where, f.Name)
 			}
-			if f.Required && where != "config" {
-				return fmt.Errorf("schema: %s.%s is required, which only a config field can be", where, f.Name)
+			if f.Required && where != "config" && !strings.HasSuffix(where, ".props") {
+				return fmt.Errorf("schema: %s.%s is required, which only a config field or a prop can be", where, f.Name)
 			}
 		}
 		return nil

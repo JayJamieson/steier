@@ -549,6 +549,11 @@
       if (ps.secret && !sec && props[k] !== undefined) fail("E_SECRET_LITERAL", `${type}.${k} takes a secret handle, not a literal`);
       if (!ps.secret && !ps.secretOk && sec) fail("E_SECRET_LEAK", `${type}.${k} is not a secret prop`);
     }
+    // A prop given undefined is left out, as it is from the row.
+    const missing = Object.keys(schema.props).filter((k) => schema.props[k].required && props[k] === undefined);
+    if (missing.length) {
+      fail("E_MISSING_PROP", `${type} needs ${missing.length > 1 ? "the props" : "the prop"} ${missing.join(", ")}`, undefined, `add ${missing.join(", ")}`);
+    }
     const deps = new Set();
     const sprops = ser(props, deps);
     const opts = readOptions(type, key, options, deps);

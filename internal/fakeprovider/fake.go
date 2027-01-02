@@ -63,8 +63,8 @@ var schema = provider.Schema{
 		},
 		"dns.Record": {
 			Props: provider.Fields{
-				{Name: "name", Type: provider.String},
-				{Name: "value", Type: provider.String},
+				{Name: "name", Type: provider.String, Required: true},
+				{Name: "value", Type: provider.String, Required: true},
 			},
 			Outputs: provider.Fields{
 				{Name: "fqdn", Type: provider.String},
