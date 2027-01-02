@@ -280,3 +280,18 @@ The State's mutex guards the rows, the store's version and the lease, so a renew
 ```
 
 Without `state` in `steier.json`, the store is `state.json`, and its version is the file's SHA-256. Its write compares and renames under a flock on `state.json.lock`, because another project's apply writes `consumers` there while this stage's run saves. A store folder runs like a driver, one sandbox per call. The stage lock lives in the stored document, as above, and secrets stay local. `docs/stores.md` is the contract.
+
+## Errors and their fixes
+
+```text
+ internal/diag/catalog.go   code → { when, fix }   the fix may name {stage}
+   prelude fail(code, message, at, fix)          a site that knows better: the nearest name, the call to make
+   driver  throw E_OWNED "...\nfix: adopt it with { adopt: \"vm-3\" }"   the provider's own fix
+   Go      provider.WithFix(err, fix)
+ diag.New(code, at, message, fix)  → fix empty: the catalog's, with the stage filled in
+ plan --json    { plan, saved, diagnostics: [{ code, at, message, fix }] }   each rule a pass broke, previews too
+ apply --json   { status, ..., diagnostics: [{ code, at, key, message, fix }] }  one per failed change
+ terminal       the message, then "  fix: ..." under it
+```
+
+A code with no catalog entry fails `TestEveryCodeHasAnEntry`, which reads every code in the source, and the Errors table of `docs/reference.md` is made from the catalog by `go test ./internal/diag -update`. An error with no code is `E_FAILED`.
