@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strings"
 
 	"github.com/JayJamieson/steier/internal/apply"
 	"github.com/JayJamieson/steier/internal/engine"
@@ -14,7 +15,7 @@ import (
 
 var sigil = map[engine.Action]string{
 	engine.Create: "+", engine.Update: "~", engine.Replace: "-/+", engine.Delete: "-", engine.Same: "=",
-	engine.Mark: "*", engine.Forget: "/", engine.Move: ">",
+	engine.Mark: "*", engine.Forget: "/", engine.Move: ">", engine.Adopt: "<",
 }
 
 func compact(b json.RawMessage) string {
@@ -80,6 +81,11 @@ func writeChange(w io.Writer, ch apply.Change, indent string) {
 		fmt.Fprintf(w, "%s        retained: forgotten, and left live as %s\n", indent, ch.Physical)
 	case engine.Move:
 		fmt.Fprintf(w, "%s        moves to %s\n", indent, ch.To)
+	case engine.Adopt:
+		fmt.Fprintf(w, "%s        takes over %s, changing nothing\n", indent, ch.Physical)
+		if len(ch.Uncompared) > 0 {
+			fmt.Fprintf(w, "%s        uncompared: %s, the program's value is taken\n", indent, strings.Join(ch.Uncompared, ", "))
+		}
 	}
 }
 
@@ -108,6 +114,9 @@ func writeEvent(w io.Writer, e apply.Event) {
 			return
 		case engine.Move:
 			fmt.Fprintf(w, "  %-3s %s  moved to %s\n", sigil[e.Action], e.Key, e.To)
+			return
+		case engine.Adopt:
+			fmt.Fprintf(w, "  %-3s %s  adopted %s\n", sigil[e.Action], e.Key, e.Physical)
 			return
 		}
 		fmt.Fprintf(w, "  %-3s %s  done\n", sigil[e.Action], e.Key)

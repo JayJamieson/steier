@@ -196,12 +196,14 @@ func (r *Runner) Apply(ctx context.Context, proj *engine.Project, approved *Save
 		}
 		var ready, waiting []engine.Decl
 		for _, d := range p.Decls {
-			if d.Action == engine.Same {
+			if d.Action == engine.Same && d.Adopt == nil {
 				continue
 			}
+			// What depends on an adoption waits for its row, so it
+			// records the adopted row's generation.
 			settled := d.Resolved()
 			for _, dep := range d.Deps {
-				if dd, ok := byKey[dep]; ok && !quiet(dd.Action) {
+				if dd, ok := byKey[dep]; ok && (!quiet(dd.Action) || dd.Adopt != nil) {
 					settled = false
 				}
 			}
@@ -242,7 +244,12 @@ func (r *Runner) Apply(ctx context.Context, proj *engine.Project, approved *Save
 		if approved != nil {
 			next := map[string]engine.Action{}
 			for _, d := range ready {
-				next[d.Key] = d.Action
+				if d.Adopt != nil {
+					next[adoptionKey(d.Key, d.Adopt.Physical)] = engine.Adopt
+				}
+				if d.Action != engine.Same {
+					next[d.Key] = d.Action
+				}
 			}
 			if ok, miss := approved.allows(applied, next); !ok {
 				return incomplete(miss)
@@ -253,18 +260,31 @@ func (r *Runner) Apply(ctx context.Context, proj *engine.Project, approved *Save
 		}
 		r.emit(Event{Kind: EventRound, Round: round, Ready: len(ready), Waiting: len(waiting)})
 		type outcome struct {
-			d   engine.Decl
-			err error
+			d       engine.Decl
+			adopted bool
+			err     error
 		}
 		results := make(chan outcome, len(ready))
 		var wg sync.WaitGroup
 		for _, d := range ready {
-			wg.Go(func() { results <- outcome{d, r.applyOne(ctx, d)} })
+			wg.Go(func() {
+				adopted, err := r.applyOne(ctx, d)
+				results <- outcome{d, adopted, err}
+			})
 		}
 		wg.Wait()
 		close(results)
 		var firstErr error
 		for o := range results {
+			switch {
+			case o.adopted:
+				r.emit(Event{Kind: EventDone, Round: round, Key: o.d.Key, Action: engine.Adopt, Physical: o.d.Adopt.Physical})
+			case o.d.Adopt != nil && o.err != nil:
+				o.d.Action = engine.Adopt // the adoption itself failed
+			}
+			if o.err == nil && o.d.Action == engine.Same {
+				continue // an adoption with nothing after it
+			}
 			if o.err != nil {
 				if firstErr == nil {
 					firstErr = provider.WithCode(provider.Code(o.err), fmt.Errorf("%s %s: %s", o.d.Action, o.d.Key, firstLine(o.err)))
@@ -440,20 +460,32 @@ func (r *Runner) delete(ctx context.Context, key string, row *state.Row, o callO
 	return r.State.Drop(ctx, key)
 }
 
-func (r *Runner) applyOne(ctx context.Context, d engine.Decl) error {
+// applyOne makes one ready change. An adoption records its row first, and
+// adopted reports that it did, whatever the update or replace after it
+// did.
+func (r *Runner) applyOne(ctx context.Context, d engine.Decl) (adopted bool, err error) {
 	prior := r.State.Get(d.Key)
 	if d.Action == engine.Mark && prior != nil {
 		next := *prior
 		next.Protect, next.Retain, next.Timeouts, next.Attempts = d.Options.Protect, d.Options.Retain, d.Options.Timeouts, d.Options.Retry.Attempts
-		return r.State.Put(ctx, d.Key, &next)
+		return false, r.State.Put(ctx, d.Key, &next)
+	}
+	if a := d.Adopt; a != nil && prior == nil {
+		if err := r.record(ctx, d, a.Props, a.Outputs, a.Physical); err != nil {
+			return false, err
+		}
+		if d.Action == engine.Same {
+			return true, nil
+		}
+		adopted, prior = true, r.State.Get(d.Key)
 	}
 	p, err := r.providerFor(d.Provider)
 	if err != nil {
-		return err
+		return adopted, err
 	}
 	if d.Action == engine.Replace && prior != nil {
 		if err := r.delete(ctx, d.Key, prior, declaredOptions(d)); err != nil {
-			return fmt.Errorf("delete before replace: %w", err)
+			return adopted, fmt.Errorf("delete before replace: %w", err)
 		}
 		prior = nil
 	}
@@ -468,13 +500,19 @@ func (r *Runner) applyOne(ctx context.Context, d engine.Decl) error {
 		return err
 	})
 	if err != nil {
-		return err
+		return adopted, err
 	}
+	return adopted, r.record(ctx, d, d.Props, out.Outputs, out.Physical)
+}
+
+// record stores the row for d: props and outputs as applied or adopted,
+// and the options it keeps.
+func (r *Runner) record(ctx context.Context, d engine.Decl, props, outputs json.RawMessage, physical string) error {
 	dir := r.Providers.Dir(d.Provider)
 	if rel, err := filepath.Rel(r.Engine.Env.Dir, dir); err == nil {
 		dir = filepath.ToSlash(rel)
 	}
-	row := &state.Row{Type: d.Type, Provider: d.Provider, Config: d.Config, Props: d.Props, Outputs: out.Outputs, Deps: d.Deps, Physical: out.Physical,
+	row := &state.Row{Type: d.Type, Provider: d.Provider, Config: d.Config, Props: props, Outputs: outputs, Deps: d.Deps, Physical: physical,
 		Protect: d.Options.Protect, Retain: d.Options.Retain, Timeouts: d.Options.Timeouts, Attempts: d.Options.Retry.Attempts}
 	return r.State.Record(ctx, d.Key, row, dir)
 }
