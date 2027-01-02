@@ -54,6 +54,8 @@ The engine talks to providers through one Go interface, `internal/provider.Provi
  steier.asset("files/index.html")            → ASSET CUT → Go hashes the file off the owner goroutine, caches it, reruns
  VM("db", {...}, { adopt: "vm-3" }), no row   → IMPORT CUT → Go runs driver.import off the owner goroutine, caches it,
                                                 reruns; the declaration is planned against what is live as if it were the row
+ steier.outputs("../core", { stage })        → STACK CUT → Go reads core's state through its store off the owner goroutine,
+                                                caches it, reruns; each output read is plain data and a pin
 ```
 
 A cut is a Go host function that panics. ajar poisons that pass's sandbox, so no `try`/`catch` in the program can swallow it.
@@ -99,9 +101,11 @@ Each Apply and Delete a change makes runs within its resource's limits:
 ## Keeping apply honest
 
 ```text
- plan --out p.json    fingerprint = sha256(rewritten source + provider schemas + provider folder digest + stage + state)
+ plan --out p.json    fingerprint = sha256(rewritten source + provider schemas + provider folder digest + stage + state
+                                     + pins: sha256 of each other stack's output the plan used)
                       branches    = one set of (key → action) per preview path
- apply --plan p.json  fingerprint differs                        → E_PLAN_STALE, exit 1
+ apply --plan p.json  a pinned output reads differently now      → E_PLAN_STALE naming it, exit 1
+                      fingerprint differs                        → E_PLAN_STALE, exit 1
                       a round's changes fit no approved branch   → incomplete, exit 3, prints the next plan
                       (an approved replace also permits an update, and either a mark)
                       a move is keyed by its old key, so a move and an update of the new key fit one branch
@@ -131,6 +135,46 @@ At a terminal, `apply` without `--plan` shows the plan, asks, and then holds the
  refresh --write   then apply converges: gone things are recreated, their dependents follow through generations
 ```
 
+## Other stacks
+
+```text
+ app/steier.js   steier.outputs("../core", { stage: "dev" })
+        │ STACK CUT { path: "../core", stage: "dev", key: "../core@dev" }
+        ▼
+ Go   open ../core/steier.json → stage dev → core's store (state.json, or its store.js with core's secrets)
+      read state.outputs         nil → E_STACK_GONE
+      walk state.reads, and theirs, back to app@dev  → E_STACK_CYCLE
+      redact with core's secrets → Lookups.Stacks["../core@dev"]
+        ▼
+ prelude   a read-only Proxy: core.dbIp → __use("../core@dev", "dbIp") → the value, plain
+           core.nope → E_OUTPUT_MISSING at that line   a $secret inside → E_SECRET_OUTPUT
+        ▼
+ plan      pins["../core@dev"]["dbIp"] = sha256 of the value, in the view, the saved plan and the fingerprint
+```
+
+Each stage's state records three things for this:
+
+```text
+ outputs     what steier.js exported at the last converged apply; cleared by destroy
+ reads       [{ path, stage, project, outputs }] the stacks this stage may hold a record in
+ consumers   { "../app@dev": { project, outputs } } the stacks that read this one, keyed by their
+             directory from this one's and their stage. Their applies write it; this stage's runs never do
+```
+
+An apply keeps the consumers true:
+
+```text
+ before a round runs       add the reads so far to this stage's reads, then join them into each
+                           producer's record: read, change consumers, compare-and-swap write through its store
+ converged                 each producer's record names exactly the outputs the final pass used,
+                           producers no longer read drop the record, then reads and outputs are saved
+ destroy                   every producer drops the record, then reads and outputs are cleared
+ producer plan or apply    an output a consumer uses missing from the complete pass → E_HAS_CONSUMERS
+ producer destroy, rm      any consumer → E_HAS_CONSUMERS
+```
+
+The reads go into the consumer's own state before the record goes into the producer's, and the record comes out before the reads do, so a run that stops between the two can always release what it claimed. No lock on the other stack is taken. `consumers` is a foreign field, one a writer without the stage lock may change: a producer's own run that finds its store written by a consumer in the meantime takes the new consumers and writes again, so recording a consumer never stops the producer's apply (see "Stages and locks").
+
 ## Secrets never enter a JavaScript VM
 
 ```text
@@ -141,6 +185,8 @@ At a terminal, `apply` without `--plan` shows the plan, asks, and then holds the
            secrets.json, and puts the value in the request it sends. Everything returned to JavaScript
            has every known secret value replaced with ***.
 ```
+
+Another stack's output that holds a handle stays in that stack: its handle would name a secret of the other stage, resolved from that stage's secrets, so the reading program fails with `E_SECRET_OUTPUT` instead.
 
 A program cannot branch on a secret (`E_SECRET_BRANCH`), compute with one (`E_SECRET_OP`), or pass one to a field the schema does not mark `secret` or `secretOk` (`E_SECRET_LEAK`).
 
@@ -156,9 +202,17 @@ Each stage has its own directory under `.steier/stages/<stage>/` with `state.jso
    renew           every save, and a write 1m after the last; a read every 15s and before each dispatch
    abort           any machine: write(doc, lease.abort = true)
    release         write(doc without the lease)        a crashed run's lease expires after 5m
-   conflict        read again: only abort changed      → write again on top
-                   another run's lease                 → E_LOCK_LOST, the run stops, never overwrites
 ```
+
+A save that meets `E_STATE_CONFLICT`, on either store, reads the document again and compares it with its last write. Two writers change it without the stage lock, each keeping every other field as stored: `steier abort` on a state store sets `lease.abort`, and another stack's apply writes `consumers`.
+
+```text
+ only lease.abort and consumers differ       → take them, write again on top
+ this run's lease is another run's, or gone  → E_LOCK_LOST, the run stops, never overwrites
+ anything else                               → E_STATE_CONFLICT, the run stops
+```
+
+`internal/state/merge.go` holds the rule.
 
 The State's mutex guards the rows, the store's version and the lease, so a renewal and a save take turns and never conflict with each other. `expires` is the holder's clock read by other machines' clocks. `docs/stores.md` says what clock skew does.
 
@@ -168,7 +222,7 @@ The State's mutex guards the rows, the store's version and the lease, so a renew
  steier.json  "state": { "store": "./stores/http", "config": {...} }
  command start   store.js read  → { data, version }       held by the run
  each operation  store.js write(data, version) → { version }
-                 another run wrote first → E_STATE_CONFLICT, the run stops
+                 another writer got there first → merged, or the run stops, as in "Stages and locks"
 ```
 
 Without `state` in `steier.json`, the store is `state.json`, and its version is the file's SHA-256. A store folder runs like a driver, one sandbox per call. The stage lock lives in the stored document, as above, and secrets stay local. `docs/stores.md` is the contract.
