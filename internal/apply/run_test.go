@@ -4,6 +4,7 @@ package apply
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -506,4 +507,123 @@ func TestTimeouts(t *testing.T) {
 	}
 	f.fake.Stall("fake.s3.Bucket:slow", false)
 	f.mustConverge()
+}
+
+// sleeps records the waits between tries, and waits for none of them.
+func (f *fixture) sleeps() *[]time.Duration {
+	var got []time.Duration
+	f.runner.Sleep = func(ctx context.Context, d time.Duration) error {
+		got = append(got, d)
+		return nil
+	}
+	return &got
+}
+
+func (f *fixture) count(call string) int {
+	n := 0
+	for _, c := range f.fake.Calls() {
+		if c == call {
+			n++
+		}
+	}
+	return n
+}
+
+func TestRetryTriesATransientErrorAgain(t *testing.T) {
+	f := newFixture(t)
+	sleeps := f.sleeps()
+	f.write(`steier.provider("./fake").s3.Bucket("assets", { name: "assets" }, { retry: { attempts: 4 } })` + "\n")
+	f.fake.Fail("fake.s3.Bucket:assets", "E_RATE_LIMITED", 3)
+	f.mustConverge()
+	if n := f.count("create fake.s3.Bucket:assets"); n != 4 {
+		t.Errorf("the create was tried %d times, want 4", n)
+	}
+	if got := fmt.Sprint(*sleeps); got != "[1s 2s 4s]" {
+		t.Errorf("the waits between tries were %s", got)
+	}
+	if f.runner.State.Get("fake.s3.Bucket:assets").Attempts != 4 {
+		t.Error("the row does not keep the retry option")
+	}
+
+	// More failures than tries: it fails with the provider's code and says
+	// how many tries it made.
+	f.write(`steier.provider("./fake").s3.Bucket("logs", { name: "logs" }, { retry: 3 })` + "\n")
+	f.fake.Fail("fake.s3.Bucket:logs", "E_RATE_LIMITED", 5)
+	res := f.apply(nil)
+	if res.Code != "E_RATE_LIMITED" || !strings.Contains(res.Message, "after 3 tries") || f.count("create fake.s3.Bucket:logs") != 3 {
+		t.Errorf("apply past the last try = %+v, calls %v", res, f.fake.Calls())
+	}
+
+	// Without the option, one try.
+	f.write(`steier.provider("./fake").s3.Bucket("tmp", { name: "tmp" })` + "\n")
+	f.fake.Fail("fake.s3.Bucket:tmp", "E_RATE_LIMITED", 1)
+	if res := f.apply(nil); res.Code != "E_RATE_LIMITED" || f.count("create fake.s3.Bucket:tmp") != 1 || strings.Contains(res.Message, "tries") {
+		t.Errorf("apply without retry = %+v", res)
+	}
+}
+
+func TestRetryLeavesOtherErrorsAlone(t *testing.T) {
+	f := newFixture(t)
+	sleeps := f.sleeps()
+	f.write(`steier.provider("./fake").s3.Bucket("assets", { name: "assets" }, { retry: 5 })` + "\n")
+	f.fake.Fail("fake.s3.Bucket:assets", "E_INVALID", 1)
+	if res := f.apply(nil); res.Code != "E_INVALID" || f.count("create fake.s3.Bucket:assets") != 1 || len(*sleeps) != 0 {
+		t.Errorf("apply of an error that is not transient = %+v, waits %v", res, *sleeps)
+	}
+	// A timeout is not tried again either.
+	f.fake.SetTimeouts("fake.s3.Bucket", provider.Timeouts{Create: "50ms"})
+	f.fake.Stall("fake.s3.Bucket:assets", true)
+	if res := f.apply(nil); res.Code != "E_TIMEOUT" || len(*sleeps) != 0 {
+		t.Errorf("apply of a call past its timeout = %+v, waits %v", res, *sleeps)
+	}
+}
+
+func TestRetryDeletesAndStops(t *testing.T) {
+	f := newFixture(t)
+	sleeps := f.sleeps()
+	f.write(`steier.provider("./fake").s3.Bucket("assets", { name: "assets" }, { retry: 5 })` + "\n")
+	f.mustConverge()
+
+	// The row keeps the option, so the delete of a dropped resource
+	// retries as well.
+	f.write(`steier.provider("./fake")` + "\n")
+	f.fake.Fail("fake.s3.Bucket:assets", "E_RATE_LIMITED", 1)
+	f.mustConverge()
+	if n := f.count("delete fake.s3.Bucket:assets"); n != 2 || len(*sleeps) != 1 {
+		t.Errorf("the delete was tried %d times, with waits %v", n, *sleeps)
+	}
+
+	// steier abort during a wait stops the retries.
+	lock, err := f.stage.Lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	f.runner.Lock = lock
+	f.runner.Sleep = func(ctx context.Context, d time.Duration) error {
+		if ok, err := f.stage.RequestAbort(); !ok || err != nil {
+			t.Errorf("RequestAbort = %v, %v", ok, err)
+		}
+		return nil
+	}
+	f.write(`steier.provider("./fake").s3.Bucket("logs", { name: "logs" }, { retry: 5 })` + "\n")
+	f.fake.Fail("fake.s3.Bucket:logs", "E_RATE_LIMITED", 5)
+	res := f.apply(nil)
+	if res.Code != "E_RATE_LIMITED" || !strings.Contains(res.Message, "after 1 of 5 tries: steier abort stopped the retries") || f.count("create fake.s3.Bucket:logs") != 1 {
+		t.Errorf("apply aborted in a retry = %+v", res)
+	}
+	lock.Close()
+	f.runner.Lock = nil
+
+	// So does cancelling the run.
+	ctx, cancel := context.WithCancel(context.Background())
+	f.runner.Sleep = func(ctx context.Context, d time.Duration) error {
+		cancel()
+		return ctx.Err()
+	}
+	f.fake.Fail("fake.s3.Bucket:logs", "E_RATE_LIMITED", 5)
+	res = f.runner.Apply(ctx, f.project(), nil)
+	if !strings.Contains(res.Message, "after 1 of 5 tries: the run was cancelled") || f.count("create fake.s3.Bucket:logs") != 2 {
+		t.Errorf("apply cancelled in a retry = %+v", res)
+	}
 }
