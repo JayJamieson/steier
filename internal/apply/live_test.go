@@ -51,3 +51,39 @@ func TestUpdateOfAGoneThingIsResourceGone(t *testing.T) {
 		t.Errorf("after refresh --write, apply changed %s", got)
 	}
 }
+
+// A stateful thing that leaves the program while an identical one is
+// created under another key is a rename without renamedFrom: plan and
+// apply fail with E_RECREATE_AMBIGUOUS and delete nothing. renamedFrom
+// moves it, and a thing that holds no data is deleted and made again.
+func TestRecreateOfAStatefulThingIsAmbiguous(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.write(`const fake = steier.provider("./fake")
+fake.s3.Bucket("assets", { name: "assets" })
+fake.dns.Record("www", { name: "www", value: "1" })
+`)
+	f.mustConverge()
+	live := f.fake.Physicals()
+	f.write(`const fake = steier.provider("./fake")
+fake.s3.Bucket("files", { name: "assets" })
+fake.dns.Record("www", { name: "www", value: "1" })
+`)
+	v := f.runner.Plan(ctx, f.project())
+	if !v.Failed() || v.Stop.Code != "E_RECREATE_AMBIGUOUS" || v.Stop.At != "steier.js:2" || !strings.Contains(v.Stop.Fix, `renamedFrom: "fake.s3.Bucket:assets"`) {
+		t.Fatalf("plan = %+v", v.Stop)
+	}
+	res := f.apply(nil)
+	if res.Status != Failed || res.Code != "E_RECREATE_AMBIGUOUS" || res.At != "steier.js:2" || res.Fix != v.Stop.Fix || strings.Join(f.fake.Physicals(), ",") != strings.Join(live, ",") {
+		t.Fatalf("apply = %+v, live %v", res, f.fake.Physicals())
+	}
+
+	f.write(`const fake = steier.provider("./fake")
+fake.s3.Bucket("files", { name: "assets" }, { renamedFrom: "fake.s3.Bucket:assets" })
+fake.dns.Record("api", { name: "www", value: "1" })
+`)
+	res = f.mustConverge()
+	if got := strings.Join(changed(res), ","); got != "move fake.s3.Bucket:assets,create fake.dns.Record:api,delete fake.dns.Record:www" {
+		t.Errorf("a rename with renamedFrom, and of a record, changed %s", got)
+	}
+}

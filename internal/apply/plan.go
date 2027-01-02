@@ -92,7 +92,11 @@ func NewView(pl *engine.Plan, st *state.State) *View {
 			err = dropsUsed(st.StackConsumers(), p.Outputs)
 		}
 		if err != nil {
-			v.Stop = &engine.Stop{Kind: engine.StopError, Code: provider.Code(err), Message: err.Error()}
+			v.Stop = &engine.Stop{Kind: engine.StopError, Code: provider.Code(err), Message: err.Error(), Fix: provider.Fix(err)}
+			return v
+		}
+		if s := recreated(p.Decls, leave, rows); s != nil {
+			v.Stop = s
 			return v
 		}
 		v.Changes = append(v.Changes, leave...)
@@ -106,6 +110,39 @@ func NewView(pl *engine.Plan, st *state.State) *View {
 		v.Previews = append(v.Previews, NewView(pv, st))
 	}
 	return v
+}
+
+// recreated finds a stateful thing the plan deletes while it creates an
+// identical one under another key: the same type and props. That is most
+// likely a rename missing its renamedFrom, and applying it would lose what
+// the thing holds, so it is E_RECREATE_AMBIGUOUS at the create.
+func recreated(decls []engine.Decl, leave []Change, rows map[string]*state.Row) *engine.Stop {
+	for _, d := range decls {
+		if d.Action != engine.Create || !d.Stateful || d.MoveFrom != "" || d.Adopt != nil {
+			continue
+		}
+		for _, c := range leave {
+			row := rows[c.Key]
+			if c.Action != engine.Delete || row.Type != d.Type || !sameJSON(row.Props, d.Props) {
+				continue
+			}
+			return &engine.Stop{Kind: engine.StopError, Code: "E_RECREATE_AMBIGUOUS", At: d.At,
+				Message: fmt.Sprintf("%s leaves the program as %s, identical, is created, so apply would delete it and make it again, losing what it holds", c.Key, d.Key),
+				Fix:     fmt.Sprintf("add renamedFrom: %q to the options of %s to keep it under the new key, or apply the delete and the create apart", c.Key, d.Key)}
+		}
+	}
+	return nil
+}
+
+// sameJSON reports whether a and b hold the same JSON value.
+func sameJSON(a, b json.RawMessage) bool {
+	var x, y any
+	if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
+		return false
+	}
+	xb, _ := json.Marshal(x)
+	yb, _ := json.Marshal(y)
+	return bytes.Equal(xb, yb)
 }
 
 // quiet reports whether an action leaves the thing itself alone, so what

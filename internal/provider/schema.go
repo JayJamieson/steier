@@ -62,6 +62,10 @@ type Type struct {
 	// Transient adds error codes the type's calls may pass on a retry to
 	// the provider's.
 	Transient []string `json:"transient,omitempty"`
+	// Stateful marks a type whose thing holds data a delete loses, such as
+	// a database or a VM's disk. A plan that deletes one and creates an
+	// identical one under another key is E_RECREATE_AMBIGUOUS.
+	Stateful bool `json:"stateful,omitempty"`
 }
 
 // DefaultTimeout bounds one provider call that no timeout names.
