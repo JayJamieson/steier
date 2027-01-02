@@ -219,7 +219,8 @@ func (s *State) takeLease(ctx context.Context, times LeaseTimes) (*Lease, error)
 	}
 	host, _ := os.Hostname()
 	s.Lease = &Lease{Holder: newHolder(), PID: os.Getpid(), Host: host, Acquired: at, Expires: at.Add(times.TTL)}
-	// The State holds no lease yet, so a conflict is not rebased.
+	// With no holder set yet, a conflict is not rebased.
+	s.lease = leaseRun{times: times, doc: s.lease.doc}
 	if err := s.writeLocked(ctx); err != nil {
 		s.Lease = prior
 		if !errors.Is(err, ErrConflict) {
@@ -237,7 +238,7 @@ func (s *State) takeLease(ctx context.Context, times LeaseTimes) (*Lease, error)
 		}
 		return nil, fmt.Errorf("taking the stage lock: %w. Run the command again", err)
 	}
-	s.lease = leaseRun{holder: s.Lease.Holder, times: times, doc: s.lease.doc}
+	s.lease.holder = s.Lease.Holder
 	return prior, nil
 }
 
