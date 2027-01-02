@@ -146,3 +146,12 @@
       same    fake.s3.Bucket:assets props={}  (steier.js:3)
       create  fake.dns.Record:known-region props={"name":"k","value":"1"}  (steier.js:4)
       complete, outputs={"outputs":{},"deps":[]}
+== 26-option-unknown
+   expect: E_OPTION at line 4. timeout is no option, and the message lists the ones there are. 
+      create  fake.s3.Bucket:assets props={}  (steier.js:3)
+      E_OPTION at steier.js:4: fake.dns.Record has no option timeout. The options are dependsOn
+== 27-option-dependson-key
+   expect: one record in dependsOn is a dep, without a list. Then E_OPTION at line 5, as a key is not a record. 
+      create  fake.s3.Bucket:assets props={}  (steier.js:3)
+      create  fake.dns.Record:one deps=fake.s3.Bucket:assets props={"name":"one","value":"1"}  (steier.js:4)
+      E_OPTION at steier.js:5: dependsOn of fake.dns.Record:www takes what resource calls returned, one or a list. Not a key or an output

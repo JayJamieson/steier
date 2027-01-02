@@ -21,8 +21,18 @@ const page = slicer.vm.File("page", { vm: web.hostname, path: "/srv/index.html",
 
 - The first argument is the ID. It must be a literal string, not built from a resource output (`E_ID_DERIVED`). A resource's key is `<type>:<component prefix><id>`, such as `slicer.vm.VM:web`, and must be unique (`E_DUPLICATE_KEY`).
 - Props must exist in the type's schema (`E_UNKNOWN_PROP`). `steier schema <type>` prints them.
-- The third argument is options. `dependsOn` lists resources that must be applied first even though no prop uses them.
 - The call returns the resource's outputs. Reading an output the type lacks is `E_NO_SUCH_ATTR`.
+
+The third argument is options, in the only forms they take:
+
+```js
+slicer.vm.File("page", { /* props */ }, {
+  dependsOn: [nginx],   // what resource calls returned, one or a list. Never a key
+})
+```
+
+- `dependsOn` is for an order no value expresses. Props that use another resource's outputs already wait for it.
+- There is no other option. An unknown one, or a known one in another form, is `E_OPTION`.
 
 ## Known and pending values
 
@@ -54,6 +64,7 @@ Every `export` of `steier.js` is an output of the stack. `plan` and `apply` prin
 | `E_NO_SUCH_ATTR` | The type has no such output. |
 | `E_ID_DERIVED` | A resource ID is built from a resource output. |
 | `E_DUPLICATE_KEY` | Two resources share a key. |
+| `E_OPTION` | A resource's options name an option there is not, or give one in another form. |
 | `E_SECRET_LEAK` | A secret handle reached a prop or config key that is not `secret` or `secretOk`. |
 | `E_SECRET_LITERAL` | A `secret` prop or config key got a literal instead of a handle. |
 | `E_SECRET_OP` | A secret handle was used in an operation other than joining text. |
