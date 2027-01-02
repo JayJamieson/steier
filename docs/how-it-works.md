@@ -146,7 +146,21 @@ A program cannot branch on a secret (`E_SECRET_BRANCH`), compute with one (`E_SE
 
 ## Stages and locks
 
-Each stage has its own directory under `.steier/stages/<stage>/` with `state.json`, `secrets.json` (mode 0600) and a lock file. A command that changes a stage takes an exclusive `flock` on the lock file and refuses to start while another process holds it. `steier abort` asks the holder to stop after its current operation.
+Each stage has its own directory under `.steier/stages/<stage>/` with `state.json`, `secrets.json` (mode 0600) and a lock file. A command that changes a stage takes the stage lock and refuses to start while another run holds it. `steier abort` asks the holder to stop after its current operation.
+
+```text
+ local state file  flock on .steier/stages/<stage>/lock, released by the system if the process dies
+                   steier abort writes .steier/stages/<stage>/abort, checked before each dispatch
+ state store       a lease in the state document: { holder, pid, host, acquired, expires, abort }
+   take            write(doc + lease)                  none there, or it expired
+   renew           every save, and a write 1m after the last; a read every 15s and before each dispatch
+   abort           any machine: write(doc, lease.abort = true)
+   release         write(doc without the lease)        a crashed run's lease expires after 5m
+   conflict        read again: only abort changed      → write again on top
+                   another run's lease                 → E_LOCK_LOST, the run stops, never overwrites
+```
+
+The State's mutex guards the rows, the store's version and the lease, so a renewal and a save take turns and never conflict with each other. `expires` is the holder's clock read by other machines' clocks. `docs/stores.md` says what clock skew does.
 
 ## State stores
 
@@ -157,4 +171,4 @@ Each stage has its own directory under `.steier/stages/<stage>/` with `state.jso
                  another run wrote first → E_STATE_CONFLICT, the run stops
 ```
 
-Without `state` in `steier.json`, the store is `state.json`, and its version is the file's SHA-256. A store folder runs like a driver, one sandbox per call. The lock and secrets stay local. `docs/stores.md` is the contract.
+Without `state` in `steier.json`, the store is `state.json`, and its version is the file's SHA-256. A store folder runs like a driver, one sandbox per call. The stage lock lives in the stored document, as above, and secrets stay local. `docs/stores.md` is the contract.
