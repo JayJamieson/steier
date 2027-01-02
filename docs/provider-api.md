@@ -88,7 +88,7 @@ Each field has a `type` and may have flags.
 | `list` | A JSON array. |
 | `map` | A JSON object. |
 | `object` | A JSON object. |
-| `any` | Any JSON value. Only a prop, a config key, a read argument or part of a read's `result` may be `any`. |
+| `any` | Any JSON value. Only a prop, a config key, a read argument, or a read's `result` or a part of it, may be `any`. |
 
 | Flag | On | Meaning |
 | --- | --- | --- |
@@ -100,7 +100,7 @@ Each field has a `type` and may have flags.
 | `echo` | outputs | The output equals the named prop. The plan knows the output before apply when the program gives that prop a value known at plan with no secret handle in it. The prop must exist, must not be `secret`, and must have the output's type, where `map` and `object` count as one. |
 | `stable` | outputs | An update leaves the output unchanged, so it stays known while its resource updates. |
 | `of` | list fields | The element's field. A program can index a list output that is not known yet, and the plan checks each element a program gives. |
-| `fields` | object and map fields | The members, each a field. A program can read a member of an output that is not known yet, and reading a member not listed is `E_NO_SUCH_ATTR`. The plan checks each member a program gives, and does not check one the schema leaves out. |
+| `fields` | object fields | The members, each a field. A program can read a member of an object output that is not known yet, and reading a member not listed is `E_NO_SUCH_ATTR`. The plan checks each member a program gives, and does not check one the schema leaves out. |
 
 An output is never `any`, and neither is an `of` or a member of `fields`, except inside a read's `result`. The planner reasons on an output's type, as [How steier works](how-it-works.md) explains.
 
@@ -109,7 +109,8 @@ An output is never `any`, and neither is an `of` or a member of `fields`, except
 steier refuses a schema, with `E_PROVIDER_LOAD`, that has:
 
 - a `name` that does not match `^[a-z][a-z0-9_]*$`,
-- a field with no `type`, or a type that is not one of the seven,
+- a prop, output, config key or read argument with no `type`,
+- a field whose `type` is not one of the seven,
 - an `any` where the table above does not allow one,
 - an `echo` of no prop, of a `secret` prop, or of a prop of another type,
 - `writeOnly` on anything but a prop, or `required` on anything but a prop or a config key,
@@ -141,7 +142,7 @@ async function importThing({ type, key, tag, project, stage, config, physical })
 export { importThing as import }
 ```
 
-`apply`, `refresh`, `destroy` and `read` are required for a provider with types or reads. `import` is optional. `delete` and `import` are reserved words in JavaScript, so the delete function is `destroy`, and `import` is exported under that name from a function of another name.
+A driver exports what its schema needs: `apply`, `refresh` and `destroy` for types, and `read` for reads. `import` is optional. A call to a function the driver does not export fails. `delete` and `import` are reserved words in JavaScript, so the delete function is `destroy`, and `import` is exported under that name from a function of another name.
 
 ### Inputs
 
@@ -166,7 +167,7 @@ export { importThing as import }
 | Function | Returns |
 | --- | --- |
 | `apply` | `{ physical, outputs }`. `physical` is the provider's own ID for the thing, such as a hostname, and comes back in `prior.physical`. `outputs` holds every output in the schema. |
-| `refresh` | `{ exists, drift, outputs }`. `exists: false`, or no `exists`, means the thing is gone. `drift` is a list of human-readable differences, empty when the thing matches. `outputs` is optional. |
+| `refresh` | `{ exists, drift, outputs }`. `exists: false`, or no `exists`, means the thing is gone. `drift` is a list of human-readable differences, empty when the thing matches. `outputs` is optional, and steier records it only for a row that drifted, with `refresh --write`. |
 | `destroy` | Anything. steier ignores it. |
 | `read` | Any JSON value. It must fit the read's `result` when the schema declares one. |
 | `import` | `{ physical, props, outputs }`. `physical` is the ID as steier should record it, and defaults to the one asked for. `props` are what a program would declare to make the thing, without `writeOnly` props and without a prop left at the value a program that leaves it out gets. `outputs` are what `apply` would return. |
