@@ -163,3 +163,49 @@ func TestSlicerImport(t *testing.T) {
 		t.Errorf("refresh found a reused hostname = %+v, %v", r, err)
 	}
 }
+
+// TestSlicerContradictions: an update whose VM is gone is E_RESOURCE_GONE,
+// and one whose hostname Slicer gave to another resource's VM is E_OWNED.
+// Neither makes a VM.
+func TestSlicerContradictions(t *testing.T) {
+	leakcheck.Check(t)
+	fake := slicertest.Start(t, "tok-123")
+	p, err := jsdriver.Load(filepath.Join("..", "..", "providers", "slicer"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	env := provider.Env{Project: "lab", Stage: "dev", Dir: t.TempDir(), Secrets: provider.StaticSecrets{"slicer_token": "tok-123"}}
+	config := json.RawMessage(`{"url":"` + fake.Socket + `","token":{"$secret":"secret:slicer_token"},"group":"vm"}`)
+	update := func(typ, key, props string, prior provider.Prior) error {
+		prior.Config = config
+		_, err := p.Apply(ctx, provider.ApplyRequest{Env: env, Op: provider.Update, Type: typ, Key: key, Config: config, Props: json.RawMessage(props), Prior: &prior})
+		return err
+	}
+	vmPrior := provider.Prior{Physical: "vm-1", Props: json.RawMessage(`{}`), Outputs: json.RawMessage(`{"hostname":"vm-1","ip":"192.168.137.2","group":"vm"}`)}
+
+	err = update("slicer.vm.VM", "slicer.vm.VM:web", `{}`, vmPrior)
+	if provider.Code(err) != "E_RESOURCE_GONE" || len(fake.VMs()) != 0 {
+		t.Errorf("an update of a VM that is gone = %v, VMs %v", err, fake.VMs())
+	}
+	filePrior := provider.Prior{Physical: "vm-1:/etc/a", Props: json.RawMessage(`{"vm":"vm-1","path":"/etc/a"}`)}
+	for typ, props := range map[string]string{
+		"slicer.vm.File":     `{"vm":"vm-1","path":"/etc/a","content":"x"}`,
+		"slicer.vm.Exec":     `{"vm":"vm-1","run":"true"}`,
+		"slicer.vm.Download": `{"vm":"vm-1","path":"/etc/a","dest":"out/a"}`,
+	} {
+		if err := update(typ, typ+":a", props, filePrior); provider.Code(err) != "E_RESOURCE_GONE" {
+			t.Errorf("an update of a %s on a VM that is gone = %v", typ, err)
+		}
+	}
+
+	// Slicer gave vm-1 to the VM of another resource of this stage.
+	fake.AddVM("vm", "steier=lab/dev/slicer.vm.VM:other")
+	err = update("slicer.vm.VM", "slicer.vm.VM:web", `{}`, vmPrior)
+	if provider.Code(err) != "E_OWNED" || !strings.Contains(err.Error(), "slicer.vm.VM:other") || !strings.Contains(provider.Fix(err), "steier refresh --write --stage dev") || len(fake.VMs()) != 1 {
+		t.Errorf("an update of a VM whose hostname another resource has = %v, fix %q, VMs %v", err, provider.Fix(err), fake.VMs())
+	}
+	if r, err := p.Refresh(ctx, provider.RefreshRequest{Env: env, Type: "slicer.vm.VM", Key: "slicer.vm.VM:web", Prior: provider.Prior{Physical: "vm-1", Config: config, Outputs: vmPrior.Outputs}}); err != nil || r.Exists {
+		t.Errorf("refresh, which the fix runs, = %+v, %v: it should find the VM gone", r, err)
+	}
+}

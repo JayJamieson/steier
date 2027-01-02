@@ -10,10 +10,15 @@
 import { request } from "steier:http";
 import * as fs from "steier:fs";
 
-// steier reports an error whose name is an E_ code with that code.
-function coded(code, message) {
-  return Object.assign(new Error(message), { name: code });
+// steier reports an error whose name is an E_ code with that code, and a
+// last line "fix: ..." as its fix.
+function coded(code, message, fix) {
+  return Object.assign(new Error(fix ? `${message}\nfix: ${fix}` : message), { name: code });
 }
+
+// gone is what an update throws when the VM it changes is not there. The
+// plan showed an update, so the driver does not make the thing again.
+const gone = (message) => coded("E_RESOURCE_GONE", message);
 
 // The daemon waits for the VM's agent, or its userdata, before it answers.
 const CREATE_WAIT = "10m0s";
@@ -146,6 +151,12 @@ function slicerClient(config) {
 const sha256On = async (c, hostname, path) =>
   (await c.exec(hostname, { command: `sha256sum ${JSON.stringify(path)} | cut -d' ' -f1` })).stdout.trim();
 
+// needVM fails an update of something on a VM whose VM is gone, as the
+// row recorded it, with E_RESOURCE_GONE.
+async function needVM(c, { key, props, prior }) {
+  if (prior && prior.props?.vm === props.vm && !(await c.vmExists(props.vm))) throw gone(`VM ${props.vm} of ${key} is gone, and what was on it with it`);
+}
+
 const types = {
   "slicer.vm.VM": {
     async apply(input) {
@@ -154,6 +165,17 @@ const types = {
       // The VM the state has, or one an interrupted run created before it
       // could save state.
       let vm = await c.vmFor(input, prior?.physical);
+      if (!vm && prior) {
+        // An update. A VM at the row's hostname that another resource of
+        // the stage tagged is that resource's: Slicer reused the hostname.
+        const there = await c.vmNamed(prior.physical);
+        if (there) {
+          const owner = there.tags.find((t) => t.startsWith("steier=")).slice("steier=".length);
+          throw coded("E_OWNED", `VM ${prior.physical} of ${input.key} is gone, and Slicer gave its hostname to the VM of ${owner}, which this resource does not own`,
+            `steier refresh --write --stage ${input.stage} drops the row, then plan again`);
+        }
+        throw gone(`VM ${prior.physical} of ${input.key} is gone`);
+      }
       if (!vm) {
         vm = await c.createVM({
           group: props.group ?? config.group ?? "",
@@ -198,8 +220,11 @@ const types = {
   },
 
   "slicer.vm.Exec": {
-    async apply({ props, config }) {
-      const r = await slicerClient(config).exec(props.vm, { command: props.run, uid: props.uid ?? 0, cwd: props.cwd ?? "", env: props.env ?? {} });
+    async apply(input) {
+      const { props, config } = input;
+      const c = slicerClient(config);
+      await needVM(c, input);
+      const r = await c.exec(props.vm, { command: props.run, uid: props.uid ?? 0, cwd: props.cwd ?? "", env: props.env ?? {} });
       if (r.exitCode !== 0 && !props.allowFailure) {
         throw coded("E_EXEC_FAILED", `exit ${r.exitCode}: ${(r.stderr || r.stdout).trim().slice(-800)}`);
       }
@@ -218,8 +243,10 @@ const types = {
   },
 
   "slicer.vm.File": {
-    async apply({ props, config }) {
+    async apply(input) {
+      const { props, config } = input;
       const c = slicerClient(config);
+      await needVM(c, input);
       const body = props.source ? { file: props.source.path } : (props.content ?? "");
       await c.upload(props.vm, props.path, body, props.uid ?? 0, props.mode ?? "0644");
       return { physical: `${props.vm}:${props.path}`, outputs: { path: props.path, sha256: await sha256On(c, props.vm, props.path) } };
@@ -237,8 +264,11 @@ const types = {
   },
 
   "slicer.vm.Download": {
-    async apply({ props, config }) {
-      await slicerClient(config).download(props.vm, props.path, props.dest);
+    async apply(input) {
+      const { props, config } = input;
+      const c = slicerClient(config);
+      await needVM(c, input);
+      await c.download(props.vm, props.path, props.dest);
       const st = await fs.stat(props.dest);
       return { physical: props.dest, outputs: { dest: props.dest, sha256: await fs.sha256(props.dest), bytes: st.size } };
     },
