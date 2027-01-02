@@ -112,8 +112,10 @@ Each Apply and Delete a change makes runs within its resource's limits:
 ```text
  plan --out p.json    fingerprint = sha256(rewritten source + provider schemas + each provider's source, pin and folder digest + stage + state
                                      + pins: sha256 of each other stack's output the plan used)
+                      secrets     = a pin of each secret the plan's props take, never the value
                       branches    = one set of (key → action) per preview path
- apply --plan p.json  a pinned output reads differently now      → E_PLAN_STALE naming it, exit 1
+ apply --plan p.json  a secret's pin no longer matches           → E_SECRET_ROTATED naming it, exit 1
+                      a pinned output reads differently now      → E_PLAN_STALE naming it, exit 1
                       fingerprint differs                        → E_PLAN_STALE, exit 1
                       a round's changes fit no approved branch   → incomplete, exit 3, prints the next plan
                       (an approved replace also permits an update, and either a mark)
@@ -225,6 +227,18 @@ The reads go into the consumer's own state before the record goes into the produ
            secrets.json, and puts the value in the request it sends. Everything returned to JavaScript
            has every known secret value replaced with ***.
 ```
+
+A secret a resource's props take is pinned, in Go, never in a VM:
+
+```text
+ pin       "hmac-sha256:<salt>:<mac>"  = HMAC-SHA256(value) keyed by a random 16-byte salt, one salt per pin
+ row       secrets: { name → pin } of what its props take, as last applied. A pin that still matches is kept
+ plan      a row whose pin no longer matches its secret's value → "same" becomes "update"
+ saved     secrets: { name → pin } of every secret the plan's props take
+ apply     --plan: a pin that no longer matches → E_SECRET_ROTATED, before anything runs
+```
+
+A secret in a provider's config, such as Slicer's token, is a credential and is not pinned: changing it changes no resource. A pin says nothing about the value to someone without a guess: the salt makes two pins of one value differ, in one plan or across plans, so pins cannot be compared or looked up in a table. It does let someone holding the state or a saved plan test a guess, one HMAC per guess, so a short or common secret can be found from it as from any hash. Use random secrets, and keep saved plans where the state is kept. A row applied before steier pinned secrets has no pin until its next update.
 
 Another stack's output that holds a handle stays in that stack: its handle would name a secret of the other stage, resolved from that stage's secrets, so the reading program fails with `E_SECRET_OUTPUT` instead.
 
