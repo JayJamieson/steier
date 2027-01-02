@@ -91,6 +91,7 @@ Every `export` of `steier.js` is an output of the stack. `plan` and `apply` prin
 | `E_TIMEOUT` | At apply: a create, update or delete ran past its timeout. Apply again, or raise `timeouts`. |
 | `E_PLAN_STALE` | `apply --plan`: the program, a provider or the state changed since the plan. |
 | `E_STATE_CONFLICT` | Another run wrote the stage's state since this run read it. |
+| `E_LOCK_LOST` | Another run took over this run's lease on a shared store, or the lease expired before this run could renew it. The run stops, and the next apply adopts the change in flight by its tag. |
 
 ## Providers
 
