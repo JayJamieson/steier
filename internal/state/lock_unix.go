@@ -17,3 +17,6 @@ func flock(f *os.File) error {
 	}
 	return err
 }
+
+// lockWait takes an exclusive flock on f, waiting for it.
+func lockWait(f *os.File) error { return syscall.Flock(int(f.Fd()), syscall.LOCK_EX) }

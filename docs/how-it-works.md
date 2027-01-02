@@ -225,4 +225,4 @@ The State's mutex guards the rows, the store's version and the lease, so a renew
                  another writer got there first → merged, or the run stops, as in "Stages and locks"
 ```
 
-Without `state` in `steier.json`, the store is `state.json`, and its version is the file's SHA-256. A store folder runs like a driver, one sandbox per call. The stage lock lives in the stored document, as above, and secrets stay local. `docs/stores.md` is the contract.
+Without `state` in `steier.json`, the store is `state.json`, and its version is the file's SHA-256. Its write compares and renames under a flock on `state.json.lock`, because another project's apply writes `consumers` there while this stage's run saves. A store folder runs like a driver, one sandbox per call. The stage lock lives in the stored document, as above, and secrets stay local. `docs/stores.md` is the contract.
