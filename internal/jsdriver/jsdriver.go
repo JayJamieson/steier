@@ -245,8 +245,13 @@ func callError(fn string, err error) error {
 	return scriptError(err)
 }
 
+// FixLine starts the last line of a thrown error's message that gives its
+// fix, the concrete next step, such as "fix: adopt it with { adopt: "vm-3" }".
+const FixLine = "\nfix: "
+
 // scriptError keeps what the driver threw and drops the JavaScript stack.
-// An error named with an E_ code carries that code.
+// An error named with an E_ code carries that code, and a message whose
+// last line starts with "fix: " carries that fix.
 func scriptError(err error) error {
 	var se *sandbox.ScriptError
 	if !errors.As(err, &se) {
@@ -254,7 +259,11 @@ func scriptError(err error) error {
 	}
 	switch {
 	case codeName.MatchString(se.Name):
-		return provider.Errorf(se.Name, "%s", se.Message)
+		msg, fix := se.Message, ""
+		if i := strings.LastIndex(msg, FixLine); i >= 0 {
+			msg, fix = msg[:i], strings.TrimSpace(msg[i+len(FixLine):])
+		}
+		return provider.WithFix(provider.Errorf(se.Name, "%s", msg), fix)
 	case se.Name == "" || se.Name == "Error":
 		return errors.New(se.Message)
 	default:
