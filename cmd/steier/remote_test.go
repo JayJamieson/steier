@@ -125,3 +125,88 @@ func TestRemoteProvider(t *testing.T) {
 		t.Errorf("%d VMs live after destroy", n)
 	}
 }
+
+// TestStackOutputsWithPinnedProviders runs two stacks that fetch the
+// Slicer provider by its pin, app reading core's outputs. app's saved plan
+// goes stale when its provider's pin moves, and when an output it used
+// changes. Each stack keeps its own pin, and destroy reaches each provider
+// by the pin its state recorded, into an empty cache.
+func TestStackOutputsWithPinnedProviders(t *testing.T) {
+	fake := slicertest.Start(t, slicerToken)
+	gh := pintest.NewGitHub(t)
+	repo := map[string]string{}
+	for name, body := range pintest.ReadDir(t, filepath.Join("..", "..", "providers", "slicer")) {
+		repo["slicer/"+name] = body
+	}
+	first := gh.Push("acme/providers", "main", repo)
+
+	bin, root, journals := buildSteier(t), t.TempDir(), t.TempDir()
+	env := func() []string {
+		return []string{"STEIER_SECRET_SLICER_TOKEN=" + slicerToken, pin.CacheEnv + "=" + t.TempDir(), pin.GitHubAPIEnv + "=" + gh.URL}
+	}
+	core := &e2e{t: t, bin: bin, dir: filepath.Join(root, "core"), journals: journals, env: env()}
+	app := &e2e{t: t, bin: bin, dir: filepath.Join(root, "app"), journals: journals, env: env()}
+	head := `const slicer = steier.provider("github.com/acme/providers/slicer@main", { url: "` + fake.Socket + `", token: steier.secret("slicer_token") })
+`
+	for _, e := range []*e2e{core, app} {
+		e.want(0, []string{"init"}, "initialized project")
+	}
+	coreProgram := head + `const db = slicer.vm.VM("db", { cpus: 1, ramGb: 1 })
+export const dbIp = db.ip
+export const region = "nz"
+`
+	core.write("steier.js", coreProgram)
+	core.want(0, []string{"lock"}, "pinned   github.com/acme/providers/slicer@main  slicer at "+first[:12])
+	core.want(0, []string{"apply", "--yes"}, "converged")
+
+	app.write("steier.js", head+`const core = steier.outputs("../core", { stage: steier.stage })
+slicer.vm.VM("web", { cpus: 1, ramGb: 1, tags: ["db=" + core.dbIp] })
+export const region = core.region
+`)
+	app.want(0, []string{"lock"}, "pinned   github.com/acme/providers/slicer@main  slicer at "+first[:12])
+	planFile := filepath.Join(t.TempDir(), "plan.json")
+	app.want(0, []string{"plan", "--out", planFile}, "reads ../core@dev: dbIp, region", `"tags":["db=192.168.137.2"]`)
+
+	// The provider's branch moves and app follows it: the plan is stale by
+	// the pin. core keeps the pin it has.
+	moved := map[string]string{}
+	for name, body := range repo {
+		moved[name] = body
+	}
+	moved["slicer/driver.js"] += "\n// v2\n"
+	second := gh.Push("acme/providers", "main", moved)
+	app.want(0, []string{"lock", "--update"}, "updated  github.com/acme/providers/slicer@main  slicer at "+second[:12])
+	app.want(1, []string{"apply", "--plan", planFile}, "E_PLAN_STALE")
+	app.want(0, []string{"plan", "--out", planFile}, "saved to")
+
+	// core's output changes: the plan is stale by the output.
+	core.write("steier.js", strings.Replace(coreProgram, `"nz"`, `"au"`, 1))
+	core.want(0, []string{"apply", "--yes"}, "converged")
+	app.want(1, []string{"apply", "--plan", planFile}, "E_PLAN_STALE", "output region of ../core@dev changed since the plan")
+	app.want(0, []string{"plan", "--out", planFile}, `"region":"au"`)
+	app.want(0, []string{"apply", "--plan", planFile}, "converged", `"region":"au"`)
+
+	recorded := func(e *e2e) string {
+		var st struct {
+			Providers map[string]map[string]string `json:"providers"`
+		}
+		_ = json.Unmarshal([]byte(e.read(".steier/stages/dev/state.json")), &st)
+		return st.Providers["slicer"]["commit"]
+	}
+	if c, a := recorded(core), recorded(app); c != first || a != second {
+		t.Errorf("the states record commits core %s and app %s, want %s and %s", c, a, first, second)
+	}
+
+	// core can't be destroyed while app reads it. Each destroy loads its
+	// provider by its own recorded pin, fetched into an empty cache.
+	core.want(1, []string{"destroy", "--yes"}, "E_HAS_CONSUMERS", "app@dev (../app) read this stack's outputs")
+	for _, e := range []*e2e{app, core} {
+		e.write("steier.js", "export const stage = steier.stage\n")
+		e.want(0, []string{"lock"}, "dropped  github.com/acme/providers/slicer@main")
+		e.env = env()
+		e.want(0, []string{"destroy", "--yes"}, "destroyed")
+	}
+	if n := len(fake.VMs()); n != 0 {
+		t.Errorf("%d VMs live after both destroys", n)
+	}
+}
