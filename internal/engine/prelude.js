@@ -801,6 +801,18 @@
     } }[name] });
   }
   for (const m of ["includes", "indexOf", "lastIndexOf"]) guard(Array.prototype, m, `Array.${m} compares it by identity`);
+  // includes of one pending value in a list of known ones is a question,
+  // asked where the program decides on it.
+  const guardedIncludes = Array.prototype.includes;
+  Object.defineProperty(Array.prototype, "includes", { writable: true, configurable: true, value: { includes(...args) {
+    const i = lab(args[0]);
+    const list = Array.isArray(this) ? this.map(unwrapDeep) : undefined;
+    if (i && (i.kind === "pending" || i.kind === "join") && args.length === 1 && list && !isSecretish(i) && list.every((x) => !lab(x) && isPrimitive(x))) {
+      const operand = [...new Set(list)].sort((a, b) => (nativeStringify(a) < nativeStringify(b) ? -1 : 1));
+      return asking(question(valueRef(i), "in", operand), false, refsOf(i), falsyOf(i));
+    }
+    return guardedIncludes.apply(this, args);
+  } }.includes });
   // join of a list with a pending part is text that keeps it, as a
   // template does.
   const nativeJoin = Array.prototype.join;
