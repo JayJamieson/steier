@@ -71,6 +71,53 @@
    expect: dbUrl is a $join holding a $secret part. No secret value anywhere. 
       create  fake.lambda.Function:api props={"dbUrl":{"$join":["postgres://app:",{"$secret":"secret:db"},"@db:5432/app"]}}  (steier.js:4)
       complete, outputs={"outputs":{},"deps":[]}
+== 100-echo-list
+   expect: a's cidrs and labels echo known props, so they are known at plan: index, spread, length and a member flow with no cut. b's cidrs hold a value known after apply, so b.cidrs is pending, and its element a pending string. 
+      create  p.net.Net:a props={"name":"a","cidrs":["10.0.0.0/24","10.0.1.0/24"],"labels":{"env":"dev"}}  (steier.js:3)
+      create  p.net.Use:first deps=p.net.Net:a props={"value":"10.0.0.0/24","all":["10.0.0.0/24","10.0.1.0/24","10.0.2.0/24"],"env":"dev","count":2}  (steier.js:4)
+      create  p.net.Net:b deps=p.net.Net:a props={"name":"b","cidrs":[{"$pending":"p.net.Net:a.id"}]}  (steier.js:5)
+      create  p.net.Use:pending deps=p.net.Net:b props={"value":{"$pending":"p.net.Net:b.cidrs[0]"}}  (steier.js:6)
+      complete, outputs={"outputs":{},"deps":[]}
+== 101-echo-secret
+   expect: a secretOk prop that holds a secret handle is not echoed: its outputs stay pending, so no handle reaches a prop that is not secretOk. A known secretOk prop is echoed. 
+      create  p.net.Net:s props={"name":"s","tokens":["plain",{"$secret":"secret:t"}],"auth":{"$join":["Bearer ",{"$secret":"secret:t"}]}}  (steier.js:3)
+      create  p.net.Use:u deps=p.net.Net:s props={"value":{"$pending":"p.net.Net:s.tokens[0]"},"auth":{"$pending":"p.net.Net:s.auth"}}  (steier.js:4)
+      create  p.net.Net:k props={"name":"k","tokens":["plain"],"auth":"none"}  (steier.js:5)
+      create  p.net.Use:v deps=p.net.Net:k props={"value":"plain","auth":"none"}  (steier.js:6)
+      complete, outputs={"outputs":{},"deps":[]}
+== 102-echo-secret-prop
+   expect: LOAD ERROR: an output cannot echo a secret prop, whose value is always a handle. 
+   LOAD ERROR E_PROVIDER_LOAD at steier.js:2: steier.js:2:11: provider ./p: schema: net.Net output key echoes key, a secret prop: an output cannot hold a secret handle
+== 103-read-typed
+   expect: a complete plan. The read's args are known after apply, so its result is pending, typed by the schema's result: its string, number and list fields fit props of their types, an element is a pending string, and a spread of it flows field by field. 
+      create  fake.s3.Bucket:assets props={"name":"assets"}  (steier.js:3)
+      create  fake.dns.Record:region props={"name":"region","value":{"$pending":"read:fake.s3.findBucket({\"name\":{\"$pending\":\"fake.s3.Bucket:assets.arn\"}}).region"}}  (steier.js:5)
+      create  fake.dns.Record:tag props={"name":"tag","value":{"$pending":"read:fake.s3.findBucket({\"name\":{\"$pending\":\"fake.s3.Bucket:assets.arn\"}}).tags[0]"}}  (steier.js:6)
+      create  fake.lambda.Function:fn props={"size":{"$pending":"read:fake.s3.findBucket({\"name\":{\"$pending\":\"fake.s3.Bucket:assets.arn\"}}).port"},"bucket":{"$pending":"read:fake.s3.findBucket({\"name\":{\"$pending\":\"fake.s3.Bucket:assets.arn\"}}).arn"},"env":{"arn":{"$pending":"read:fake.s3.findBucket({\"name\":{\"$pending\":\"fake.s3.Bucket:assets.arn\"}}).arn"},"region":{"$pending":"read:fake.s3.findBucket({\"name\":{\"$pending\":\"fake.s3.Bucket:assets.arn\"}}).region"},"port":{"$pending":"read:fake.s3.findBucket({\"name\":{\"$pending\":\"fake.s3.Bucket:assets.arn\"}}).port"},"tags":{"$pending":"read:fake.s3.findBucket({\"name\":{\"$pending\":\"fake.s3.Bucket:assets.arn\"}}).tags"}}}  (steier.js:7)
+      complete, outputs={"outputs":{},"deps":[]}
+== 104-read-typed-prop-type
+   expect: E_PROP_TYPE at line 5: the pending read's port is a number, and value takes a string. 
+      create  fake.s3.Bucket:assets props={"name":"assets"}  (steier.js:3)
+      E_PROP_TYPE at steier.js:5: fake.dns.Record.value takes a string, and it is given read:fake.s3.findBucket({"name":{"$pending":"fake.s3.Bucket:assets.arn"}}).port, a number known after apply
+        fix: pass a string
+== 105-read-no-such-field
+   expect: E_NO_SUCH_ATTR at line 5, with region as the nearest field: the pending read's result declares its fields. 
+      create  fake.s3.Bucket:assets props={"name":"assets"}  (steier.js:3)
+      E_NO_SUCH_ATTR at steier.js:5: read:fake.s3.findBucket({"name":{"$pending":"fake.s3.Bucket:assets.arn"}}) has no field regoin. It has arn, region, port, tags
+        fix: use region, the field nearest regoin
+== 106-read-known
+   expect: the read runs at plan and its known result flows into the two records, then E_NO_SUCH_ATTR at line 6: a field the result neither declares nor has, as while it is pending. 
+      create  fake.dns.Record:region props={"name":"region","value":"us-east-1"}  (steier.js:4)
+      create  fake.dns.Record:tag props={"name":"tag","value":"old"}  (steier.js:5)
+      E_NO_SUCH_ATTR at steier.js:6: fake.s3.findBucket has no field regoin. It has arn, region, port, tags
+        fix: use region, the field nearest regoin
+== 107-read-any
+   expect: three uses, then a plain cut at line 9. A field typed any and an untyped read's result fit a prop of any type, as the plan does not know their types. A member of an untyped result is a plain cut. 
+      create  p.a.Thing:t props={"name":"t"}  (steier.js:3)
+      create  p.a.Use:version props={"text":{"$pending":"read:p.a.find({\"id\":{\"$pending\":\"p.a.Thing:t.id\"}}).version"},"n":{"$pending":"read:p.a.find({\"id\":{\"$pending\":\"p.a.Thing:t.id\"}}).version"}}  (steier.js:6)
+      create  p.a.Use:raw props={"text":{"$pending":"read:p.a.raw({\"id\":{\"$pending\":\"p.a.Thing:t.id\"}})"},"n":{"$pending":"read:p.a.raw({\"id\":{\"$pending\":\"p.a.Thing:t.id\"}})"}}  (steier.js:7)
+      create  p.a.Use:name props={"text":{"$pending":"read:p.a.find({\"id\":{\"$pending\":\"p.a.Thing:t.id\"}}).name"}}  (steier.js:8)
+      PLAIN CUT at steier.js:9: .name of it (on read:p.a.raw({"id":{"$pending":"p.a.Thing:t.id"}}))
 == 11-secret-op
    expect: E_SECRET_OP at line 4. 
       E_SECRET_OP at steier.js:4: .length of it on a secret handle
@@ -507,3 +554,62 @@
       create  fake.s3.Bucket:assets props={}  (steier.js:4)
       create  fake.lambda.Function:api deps=fake.s3.Bucket:assets props={"bucket":{"$pending":"fake.s3.Bucket:assets.arn"}}  (steier.js:5)
       E_PROGRAM at steier.js:6: ReferenceError: regions is not defined
+== 90-no-with
+   expect: E_NO_WITH at line 4, after the bucket. The fix declares another instance with the region. 
+      create  fake.s3.Bucket:assets props={}  (steier.js:3)
+      E_NO_WITH at steier.js:4: fake.with(...) makes no instance: an instance's config is what its steier.provider call gives it
+        fix: declare another instance with that config: call steier.provider again with fake's source and { ...its config, region: "us-west-2" }
+== 91-outputs-default
+   expect: E_OUTPUTS at line 5, after both buckets: the default export is a list, not an object of outputs. 
+      create  fake.s3.Bucket:a props={}  (steier.js:3)
+      create  fake.s3.Bucket:b props={}  (steier.js:4)
+      E_OUTPUTS at steier.js:5: the default export of steier.js is a list, not an object of outputs
+        fix: outputs are named exports, such as export const url = ..., or the members of an object a default export gives
+== 92-outputs-default-object
+   expect: complete. The default export's members are outputs beside the named export stage: arn pending, and name known from its echo. 
+      create  fake.s3.Bucket:a props={"name":"a"}  (steier.js:3)
+      complete, outputs={"outputs":{"stage":"dev","arn":{"$pending":"fake.s3.Bucket:a.arn"},"name":"a"},"deps":["fake.s3.Bucket:a"]}
+== 93-prop-type-member
+   expect: E_PROP_TYPE at line 6 naming config.port, a string for a number. a and b pass: pending outputs of the member's type, a read's result known after apply and an element of a list with no of fit. 
+      create  app.svc.Thing:a props={"tags":["x"],"config":{"host":"h","port":80,"ports":[1,2]}}  (steier.js:3)
+      create  app.svc.Thing:b deps=app.svc.Thing:a props={"tags":[{"$pending":"app.svc.Thing:a.name"},"y"],"config":{"host":{"$pending":"app.svc.Thing:a.name"},"port":{"$pending":"app.svc.Thing:a.port"},"extra":true},"any":[1,"two",{"$pending":"read:app.svc.lookup({\"name\":{\"$pending\":\"app.svc.Thing:a.name\"}})"}]}  (steier.js:5)
+      E_PROP_TYPE at steier.js:6: app.svc.Thing.config.port takes a number, and it is given a string
+        fix: pass a number
+== 94-prop-type-element
+   expect: E_PROP_TYPE at line 4 naming config.ports[1]: a's port is a number, but the text around it makes a string. 
+      create  app.svc.Thing:a props={"tags":["x"]}  (steier.js:3)
+      E_PROP_TYPE at steier.js:4: app.svc.Thing.config.ports[1] takes a number, and it is given a string
+        fix: pass a number. A template or a + with text makes a string, also around a value known after apply
+== 95-text-question
+   expect: PLAIN CUT at line 6, where String takes the answer. startsWith of text with a pending part at line 5 is a question, and asking it cuts nothing. 
+      create  fake.s3.Bucket:assets props={}  (steier.js:3)
+      PLAIN CUT at steier.js:6: an answer known only after apply, used as a string value (on fake.s3.Bucket:assets.arn)
+== 96-text-question-branch
+   expect: BOOLEAN CUT at line 5 asking startsWith of the region, with a preview of each answer. Each preview answers line 6's question from its assumption, so String of it is text. endsWith with a pending operand is a plain cut in both, at line 7. 
+      create  fake.s3.Bucket:assets props={}  (steier.js:3)
+      create  fake.s3.Bucket:other props={}  (steier.js:4)
+      BOOLEAN CUT at steier.js:5:5: startsWith:fake.s3.Bucket:assets.region:"eu-"
+    preview assuming startsWith:fake.s3.Bucket:assets.region:"eu-"=true
+        create  fake.s3.Bucket:assets props={}  (steier.js:3)
+        create  fake.s3.Bucket:other props={}  (steier.js:4)
+        create  fake.dns.Record:eu props={"name":"eu","value":"yes"}  (steier.js:5)
+        create  fake.dns.Record:flag props={"name":"f","value":"true"}  (steier.js:6)
+        PLAIN CUT at steier.js:7: .endsWith of it (on fake.s3.Bucket:assets.region)
+    preview assuming startsWith:fake.s3.Bucket:assets.region:"eu-"=false
+        create  fake.s3.Bucket:assets props={}  (steier.js:3)
+        create  fake.s3.Bucket:other props={}  (steier.js:4)
+        create  fake.dns.Record:flag props={"name":"f","value":"false"}  (steier.js:6)
+        PLAIN CUT at steier.js:7: .endsWith of it (on fake.s3.Bucket:assets.region)
+== 97-spread-list
+   expect: complete. A copy of the pending tags list is an object known only after apply: it flows into env, a map, and out as an output, and is always there. A copy of a known list is its elements. 
+      create  fake.s3.Bucket:assets props={}  (steier.js:3)
+      create  fake.lambda.Function:api deps=fake.s3.Bucket:assets props={"env":{"$pending":"fake.s3.Bucket:assets.tags"},"code":"yes"}  (steier.js:6)
+      complete, outputs={"outputs":{"copy":{"$pending":"fake.s3.Bucket:assets.tags"},"known":{"0":"a","1":"b"}},"deps":["fake.s3.Bucket:assets"]}
+== 98-spread-list-mixed
+   expect: PLAIN CUT at line 4: a copy of the pending tags list with a member of its own has keys known only after apply. 
+      create  fake.s3.Bucket:assets props={}  (steier.js:3)
+      PLAIN CUT at steier.js:4: its keys or a spread of it (on fake.s3.Bucket:assets.tags)
+== 99-asset-folder
+   expect: complete. steier.asset of the folder fn is { path, hash }, the hash over its two files' paths and hashes, plain data for env and code. 
+      create  fake.lambda.Function:api props={"code":"4922eb31a2a24d7bf9fb067d969e17373270efed9b98f01601a9ff1342e4221d","env":{"code":{"path":"./fn","hash":"4922eb31a2a24d7bf9fb067d969e17373270efed9b98f01601a9ff1342e4221d"}}}  (steier.js:4)
+      complete, outputs={"outputs":{},"deps":[]}

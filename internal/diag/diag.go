@@ -71,13 +71,16 @@ func FixFor(code string, c Context) string {
 }
 
 // Diagnostic is an error as steier reports it. At is a file and line of the
-// program, when there is one, and Key the resource it is about.
+// program, when there is one, and Key the resource it is about. Blocked,
+// set on a change that failed, are the keys a run left undone because
+// they wait on it, directly or through one another.
 type Diagnostic struct {
-	Code    string `json:"code"`
-	At      string `json:"at,omitempty"`
-	Key     string `json:"key,omitempty"`
-	Message string `json:"message"`
-	Fix     string `json:"fix"`
+	Code    string   `json:"code"`
+	At      string   `json:"at,omitempty"`
+	Key     string   `json:"key,omitempty"`
+	Message string   `json:"message"`
+	Fix     string   `json:"fix"`
+	Blocked []string `json:"blocked,omitzero"`
 }
 
 // New returns the diagnostic for code. An empty code is Unknown, and an

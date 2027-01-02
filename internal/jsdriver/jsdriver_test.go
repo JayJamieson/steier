@@ -3,14 +3,19 @@
 package jsdriver
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -50,6 +55,24 @@ export async function read({ config, args }) {
     return r.body;
   }
   if (args.what === "escape") return await fs.sha256("../outside");
+  if (args.what === "folder") return { hash: await fs.sha256("site"), files: await fs.list("./site"), file: await fs.list("in.txt").catch((e) => e.code) };
+  if (args.what === "linked") {
+    const code = (e) => e.code ?? String(e);
+    return {
+      stat: await fs.stat("link").catch(code),
+      upload: await request({ method: "PUT", url: config.url + "/file", headers: auth(config), body: { file: "link" }, response: "text" }).then(() => "sent", code),
+      download: await request({ url: config.url + "/file", headers: auth(config), response: { file: "linkdir/got.txt" } }).then(() => "written", code),
+    };
+  }
+  if (args.what === "tar") {
+    const send = (body) => request({ method: "POST", url: config.url + "/tar", headers: auth(config), body, response: "text" }).then((r) => r.headers["content-type"] ?? r.body);
+    return {
+      tar: (await request({ method: "POST", url: config.url + "/tar", headers: auth(config), body: { tar: "site" }, response: "text" })).body,
+      gzip: (await request({ method: "POST", url: config.url + "/tar", headers: auth(config), body: { tar: "./site", gzip: true }, response: "text" })).body,
+      escape: await send({ tar: "../outside" }).catch((e) => e.code ?? String(e)),
+    };
+  }
+  if (args.what === "named") return await fs.list("named");
   if (args.what === "down") return await request({ url: "http://127.0.0.1:1/" });
   return (await request({ url: config.url + "/text", headers: auth(config), body: { $join: ["k=", config.token] } })).body;
 }
@@ -83,6 +106,26 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		io.WriteString(w, "file body\n")
+	case "/tar":
+		// The entries of a tar body, gzipped or not, one per line.
+		var rd io.Reader = bytes.NewReader(body)
+		if r.Header.Get("Content-Type") == "application/gzip" {
+			gz, err := gzip.NewReader(rd)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			rd = gz
+		}
+		tr := tar.NewReader(rd)
+		for {
+			h, err := tr.Next()
+			if err != nil {
+				break
+			}
+			b, _ := io.ReadAll(tr)
+			fmt.Fprintf(w, "%s %o %q\n", h.Name, h.Mode, b)
+		}
 	case "/text":
 		io.WriteString(w, "you sent "+string(body))
 	default:
@@ -163,6 +206,45 @@ func TestFolderProviderOverHTTP(t *testing.T) {
 	}
 	if _, err := read("escape"); err == nil || !strings.Contains(err.Error(), "not a path inside the project") {
 		t.Errorf("a path outside the project = %v", err)
+	}
+	// A folder asset: fs.sha256 gives the hash steier.asset does, and
+	// fs.list the files it covers.
+	_ = os.MkdirAll(filepath.Join(project, "site", "css"), 0o755)
+	_ = os.WriteFile(filepath.Join(project, "site", "index.html"), []byte("<p>hi</p>"), 0o644)
+	_ = os.WriteFile(filepath.Join(project, "site", "css", "a.css"), []byte("p{}"), 0o644)
+	root, _ := os.OpenRoot(project)
+	hash, err := provider.AssetHash(root, "site")
+	root.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantFolder := `{"hash":"` + hash + `","files":[{"path":"css/a.css","size":3},{"path":"index.html","size":9}],"file":"E_FS"}`
+	if v, err := read("folder"); err != nil || v != wantFolder {
+		t.Errorf("folder = %s, %v\nwant     %s", v, err, wantFolder)
+	}
+	// A folder sent as a tar stream holds the files fs.list names, with
+	// their folders, and nothing of their times or owners.
+	_ = os.Chmod(filepath.Join(project, "site", "index.html"), 0o755)
+	wantTar := "css/ 755 \"\"\ncss/a.css 644 \"p{}\"\nindex.html 755 \"<p>hi</p>\"\n"
+	if v, err := read("tar"); err != nil || v != `{"tar":`+strconv.Quote(wantTar)+`,"gzip":`+strconv.Quote(wantTar)+`,"escape":"E_HTTP"}` {
+		t.Errorf("tar = %s, %v", v, err)
+	}
+	// A symlink cannot lead steier:fs or steier:http out of the project.
+	outside := t.TempDir()
+	_ = os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("not yours"), 0o644)
+	_ = os.Symlink(filepath.Join(outside, "secret.txt"), filepath.Join(project, "link"))
+	_ = os.Symlink(outside, filepath.Join(project, "linkdir"))
+	if v, err := read("linked"); err != nil || strings.Contains(v, "sent") || strings.Contains(v, "written") || strings.Contains(v, "exists") {
+		t.Errorf("through symlinks out of the project = %s, %v", v, err)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "got.txt")); err == nil {
+		t.Error("a download was written outside the project")
+	}
+	// What steier:fs returns is redacted, a file's name included.
+	_ = os.MkdirAll(filepath.Join(project, "named"), 0o755)
+	_ = os.WriteFile(filepath.Join(project, "named", "hunter2.txt"), []byte("x"), 0o644)
+	if v, err := read("named"); err != nil || v != `[{"path":"***.txt","size":1}]` {
+		t.Errorf("a listed name holding a secret = %s, %v", v, err)
 	}
 	if _, err := read("down"); err == nil || !strings.Contains(err.Error(), "connection refused") {
 		t.Errorf("a network error should reject: %v", err)

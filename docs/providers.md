@@ -51,14 +51,15 @@ A provider can also come from a folder of a GitHub repository at a ref, or from 
     }
   },
   "reads": {
-    "note.count": {}
+    "note.count": { "result": { "type": "number" } }
   }
 }
 ```
 
 - `name` matches `^[a-z][a-z0-9_]*$`. It is the first part of every type, read and resource key: `notes.note.Note`, `notes.note.Note:welcome`.
 - Type and read names have two parts, `<service>.<Name>`, because a program reaches them as `notes.note.Note(...)`.
-- Each field has a `type`: `string`, `number`, `boolean`, `list`, `map` or `object`, and so does an `of` or a member of `fields`. A prop, config key or read argument may also be `any`, which takes any JSON value, such as a policy given as text or as an object. An output cannot, because the planner reasons on an output's type. steier refuses a schema with any other type. A plan checks each prop a program gives against it and fails with `E_PROP_TYPE` when the value is known not to fit: a literal of another type, text joined around a value known only after apply, or an output whose own schema type is another. `map` and `object` both take a JSON object. A value known only after apply whose type the plan does not know, such as a read's result, fits any prop, and so does a secret handle, whose value no VM sees.
+- Each field has a `type`: `string`, `number`, `boolean`, `list`, `map` or `object`, and so does an `of` or a member of `fields`. A prop, config key or read argument may also be `any`, which takes any JSON value, such as a policy given as text or as an object. An output cannot, because the planner reasons on an output's type. steier refuses a schema with any other type. A plan checks each prop a program gives against it and fails with `E_PROP_TYPE` when the value is known not to fit: a literal of another type, text joined around a value known only after apply, or an output whose own schema type is another. It checks each element of a list whose field has an `of`, and each member of an object whose field has `fields`, as far as the program gives them, and the message names the path, such as `tags[1]` or `config.port`. A member `fields` does not name is not checked. `map` and `object` both take a JSON object. A value known only after apply whose type the plan does not know, such as a read's result, fits any prop, and so does a secret handle, whose value no VM sees.
+- A read may declare its `result`, the type of what `read` returns, as an output's: a `type`, with `of` for a list and `fields` for an object, such as `{ "type": "object", "fields": { "name": { "type": "string" }, "tags": { "type": "list", "of": { "type": "string" } } } }`. Any part of it may be `any`. While a read waits on a value known only after apply, its result is pending, and the plan knows its type and each field's, as it knows an output's: a field the result does not declare is `E_NO_SUCH_ATTR`, and so is one a known result neither declares nor has, and a field of another type than a prop takes is `E_PROP_TYPE`. A result that does not fit its `result` fails the read with `E_READ`. `null` fits any type, as does a member left out, since a read may find nothing. A read without `result` may return anything, and the plan checks nothing of it until it is known.
 - `"transient": ["E_RATE_LIMITED", "E_BUSY"]`, at the top or on a type, lists the error codes a call may pass if it is tried again. A resource's `retry` option tries again only these, the provider's and its type's. List only errors a second try can fix, and throw them as the section on `driver.js` says.
 - `"stateful": true` on a type says its thing holds data that a delete loses, such as a database or a VM's disk. A plan that deletes one and creates one of the same type and props under another key, a rename without `renamedFrom`, fails with `E_RECREATE_AMBIGUOUS`.
 - A type may give `"timeouts": { "create": "30m", "update": "5m", "delete": "10m" }`, how long each operation may take, in whole numbers with units `h`, `m`, `s` or `ms`. A resource's `timeouts` option goes over it. Without either, a call has 20 minutes.
@@ -72,10 +73,10 @@ The flags on a field are:
 | `secretOk` | props, config | The field may hold a secret handle, alone or joined with text. Any other field refuses one (`E_SECRET_LEAK`). |
 | `required` | config, props | A type or read of an instance whose config lacks the field is `E_PROVIDER_NEEDS_CONFIG`. The instance's components work without it. A declaration that leaves out the prop, or gives it `undefined`, is `E_MISSING_PROP`. |
 | `writeOnly` | props | The platform takes the prop and never gives it back, as a password. An adoption takes the program's value for it, and `import` leaves it out. |
-| `echo` | outputs | The output equals the named string prop, so the planner knows it before apply. |
+| `echo` | outputs | The output equals the named prop, which has the output's type and is not `secret`. The planner knows the output before apply when the program gives the prop a value known at plan with no secret handle in it, such as a list of strings. |
 | `stable` | outputs | An update leaves the output unchanged, so it stays known while its resource updates. |
-| `of` | list outputs | The element's field, so a program can index a list that is not known yet. |
-| `fields` | object outputs | The members, so a program can read a member of an object that is not known yet. |
+| `of` | list outputs and props, a read's `result` | The element's field, so a program can index a list that is not known yet, and a plan checks each element a program gives. |
+| `fields` | object outputs and props, a read's `result` | The members, so a program can read a member of an object that is not known yet, and a plan checks each member a program gives. A member it does not list is `E_NO_SUCH_ATTR` when read from a pending value. |
 
 Outputs that are neither `echo` nor known from the state are pending until apply, and the planner treats them as described in `docs/how-it-works.md`.
 
@@ -92,7 +93,7 @@ export async function refresh({ type, key, tag, project, stage, prior }) {
 }
 export async function destroy({ type, key, tag, project, stage, prior }) {}
 export async function read({ type, project, stage, config, args }) {
-  return anyJSONValue
+  return anyJSONValue              // of the read's result type, when the schema declares one
 }
 async function importThing({ type, key, tag, project, stage, config, physical }) {
   return { physical, props, outputs }
@@ -189,6 +190,7 @@ Any string in `url`, `query` values, `headers` values and `body` may be a secret
 | a string, a handle or a `$join` | `text/plain; charset=utf-8` |
 | `{ file: "path" }` | the project file's bytes, `application/octet-stream` |
 | `{ base64: "..." }` | the decoded bytes, `application/octet-stream` |
+| `{ tar: "path" }`, with `gzip: true` or not | the project folder's files as a tar stream, `application/x-tar`, or gzipped, `application/gzip`. It holds the files `fs.list` names, at their paths from the folder, with the folders above them, each file with its permission bits and none with a time or an owner, so a folder always makes the same stream |
 | any other JSON value | `application/json`, with every handle in it resolved |
 
 `response` is one of:
@@ -210,11 +212,18 @@ Every status comes back in `status`, so check it: a 404 or a 500 does not throw.
 ```js
 import * as fs from "steier:fs"
 
-await fs.sha256("out/page.html")  // the file's SHA-256, in hex
+await fs.sha256("out/page.html")  // the file's SHA-256, in hex, or a folder's hash as steier.asset makes it
+await fs.list("site")             // a folder's files, at any depth: [{ path: "css/a.css", size: 3 }, ...]
 await fs.stat("out/page.html")    // { exists, size, isDir }, or { exists: false }
 ```
 
-Paths are relative to the project directory and must stay inside it. Other failures throw a `HostError` with code `E_FS`. Drivers write files only through `request`'s `response: { file }`.
+Paths are relative to the project directory and must stay inside it. Every function of `steier:fs` and `steier:http` keeps to it through a symlink too, reading and writing, and what `steier:fs` returns, a listed file name or an error, passes through the secret redactor. Other failures throw a `HostError` with code `E_FS`. Drivers write files only through `request`'s `response: { file }`.
+
+### Assets
+
+A prop that takes `steier.asset(path)` gets `{ path, hash }`, with `path` as the program wrote it, from the project directory. `hash` changes whenever the content does, so a changed asset is an update and the driver need not compare files itself.
+
+An asset may be a file or a folder, and `fs.stat(path).isDir` tells which. Send a file with `body: { file: path }`. A folder is its files: `fs.list(path)` names each one, by its path from the folder, in the byte order of the paths, and ``body: { file: `${path}/${f.path}` }`` sends one, or `body: { tar: path }` sends them all as one tar stream. A folder's hash is the SHA-256 of one line per file, in that order: the path, a NUL byte, the file's SHA-256 in hex and a newline. So an empty folder inside adds nothing, and `fs.sha256(path)` gives the same hash. A symlink in the folder counts as the file it points to. steier refuses one that leads out of the project, to a folder or to nothing, and a program meets that as `E_ASSET` at plan.
 
 ## Checking a provider
 

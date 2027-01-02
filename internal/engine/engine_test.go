@@ -4,6 +4,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -64,7 +65,13 @@ fake.dns.Record("r", { name: steier.stage, value: a.hash })
 func TestRuleBreaksStopThePass(t *testing.T) {
 	leakcheck.Check(t)
 	for src, code := range map[string]string{
-		`steier.asset("missing.txt")`:                                                                                                   "E_ASSET_MISSING",
+		`steier.asset("missing.txt")`: "E_ASSET_MISSING",
+		`export default [1]`:          "E_OUTPUTS",
+		`export default "x"`:          "E_OUTPUTS",
+		`export default new Map()`:    "E_OUTPUTS",
+		`export default steier.provider("./fake").s3.Bucket("b", {})`:                                                                   "E_OUTPUTS",
+		`export const a = 1; export default { a: 2 }`:                                                                                   "E_OUTPUTS",
+		`export const a = 1; export default { b: 2 }`:                                                                                   "",
 		`steier.provider("./fake").s3.Bucket("b", { nme: 1 })`:                                                                          "E_UNKNOWN_PROP",
 		`steier.provider("./fake").s3.Nope("b", {})`:                                                                                    "E_UNKNOWN_TYPE",
 		`steier.provider("./fake", { regon: "x" })`:                                                                                     "E_UNKNOWN_PROP",
@@ -265,6 +272,40 @@ type pinnedAt struct{}
 
 func (pinnedAt) Locate(ctx context.Context, src provider.Source) (string, provider.Origin, error) {
 	return "/cache/" + src.Ref, provider.Origin{Source: src.String(), Commit: "commit-" + src.Ref, SHA256: "sum-" + src.Ref}, nil
+}
+
+// misfit is the fake with a read that returns what its schema's result
+// does not describe.
+type misfit struct{ *fakeprovider.Provider }
+
+func (misfit) Read(ctx context.Context, req provider.ReadRequest) (json.RawMessage, error) {
+	return json.RawMessage(`{"arn":"arn:x","region":1}`), nil
+}
+
+// TestReadResultMustFitItsSchema: the planner typed a pending result by
+// the schema, so a result served that does not fit it fails the read.
+func TestReadResultMustFitItsSchema(t *testing.T) {
+	leakcheck.Check(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	src := `const found = steier.provider("./fake").s3.findBucket({ name: "logs" })` + "\n"
+	if err := os.WriteFile(filepath.Join(dir, EntryFile), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rw, err := rewrite.New(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rw.Close()
+	e := &Engine{Rewriter: rw, Open: func(string) (provider.Provider, error) { return misfit{fakeprovider.New()}, nil }}
+	proj, err := e.Load(ctx, dir, "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := e.Plan(ctx, proj, nil, NewLookups()).Pass.Stop
+	if st == nil || st.Code != "E_READ" || st.At != "steier.js:1" || st.Message != "fake.s3.findBucket returned a result its schema does not describe: result.region is a number, and the schema says string" {
+		t.Errorf("stop = %+v", st)
+	}
 }
 
 // TestProgramImports checks that a module the program imports, from its

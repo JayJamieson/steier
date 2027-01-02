@@ -176,6 +176,8 @@ function rewriteFile(src, file) {
   // What the file imports and exports, so steier can confine a provider's
   // components to its folder and name them without running them.
   const imports = [], exports = [], exportAll = [];
+  // defaultAt is where the file's default export is, if it has one.
+  let defaultAt;
   const at = (n) => `${file}:${n.loc.start.line}:${n.loc.start.column + 1}`;
   const exportName = (n) => (n.type === "Literal" ? n.value : n.name);
   let consts = null, bound = null;
@@ -191,15 +193,19 @@ function rewriteFile(src, file) {
         imports.push({ spec: n.source.value, at: at(n) });
         if (n.exported) exports.push(exportName(n.exported));
         else exportAll.push(n.source.value);
+        if (n.exported && exportName(n.exported) === "default") defaultAt ??= at(n);
         break;
       case "ExportNamedDeclaration":
         if (n.source) imports.push({ spec: n.source.value, at: at(n) });
-        for (const s of n.specifiers) exports.push(exportName(s.exported));
+        for (const s of n.specifiers) {
+          exports.push(exportName(s.exported));
+          if (exportName(s.exported) === "default") defaultAt ??= at(s);
+        }
         if (n.declaration?.id) exports.push(n.declaration.id.name);
         for (const d of n.declaration?.declarations ?? []) exports.push(...Object.keys(patternNames(d.id)));
         break;
       case "ExportDefaultDeclaration":
-        exports.push("default"); break;
+        exports.push("default"); defaultAt ??= at(n); break;
       case "IfStatement": case "WhileStatement": case "DoWhileStatement": case "ConditionalExpression":
         wrap(n.test, "test"); edits++; break;
       case "ForStatement":
@@ -242,6 +248,15 @@ function rewriteFile(src, file) {
           overwrite(n.start, ex[0].start, `__d.tpl(${cooked}, [`);
           for (let i = 0; i + 1 < ex.length; i++) overwrite(ex[i].end, ex[i + 1].start, ", ");
           overwrite(ex[ex.length - 1].end, n.end, `], ${site(n)})`); edits++;
+        }
+        break;
+      case "ObjectExpression":
+        // { ...x }, a copy of one value, asks the prelude: the copy of a
+        // list known only after apply is an object known only after apply.
+        if (n.properties.length === 1 && n.properties[0].type === "SpreadElement") {
+          const arg = n.properties[0].argument;
+          overwrite(n.start, arg.start, "__d.copy(");
+          overwrite(arg.end, n.end, ")"); edits++;
         }
         break;
       case "TaggedTemplateExpression":
@@ -291,5 +306,5 @@ function rewriteFile(src, file) {
     if (w) { out += w.t + "\n".repeat(lineBreaks(src.slice(o, w.e))); i = w.e; }
   }
   out += src.slice(i);
-  return { code: out, edits, providers, imports, exports, exportAll };
+  return { code: out, edits, providers, imports, exports, exportAll, defaultAt };
 }

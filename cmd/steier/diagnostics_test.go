@@ -53,8 +53,19 @@ func TestDiagnostics(t *testing.T) {
 	e.write("steier.js", head+`const web = slicer.vm.VM("web", {})
 slicer.vm.File("page", { vm: web.hostname, path: "/srv/index.html", content: "v1" })
 `)
-	if ds := diagnostics(e.want(0, []string{"plan", "--json"})); len(ds) != 0 {
+	r := e.want(0, []string{"plan", "--json"})
+	if ds := diagnostics(r); len(ds) != 0 {
 		t.Errorf("a plan with nothing wrong has diagnostics %+v", ds)
+	}
+	// It ran to the end, and counts its changes by action.
+	var plan struct {
+		Plan struct {
+			Complete bool           `json:"complete"`
+			Summary  map[string]int `json:"summary"`
+		} `json:"plan"`
+	}
+	if err := json.Unmarshal([]byte(r.stdout), &plan); err != nil || !plan.Plan.Complete || len(plan.Plan.Summary) != 1 || plan.Plan.Summary["create"] != 2 {
+		t.Errorf("plan --json: complete %v, summary %v (%v)", plan.Plan.Complete, plan.Plan.Summary, err)
 	}
 	e.want(0, []string{"apply", "--yes"}, "converged")
 
@@ -65,7 +76,7 @@ slicer.vm.File("page", { vm: web.hostname, path: "/srv/index.html", content: "v1
 slicer.vm.File("page", { vm: web.hostname, path: "/srv/index.html", content: "v2" })
 `)
 	ds = diagnostics(e.want(1, []string{"apply", "--json"}))
-	if len(ds) != 1 || ds[0].Code != "E_RESOURCE_GONE" || ds[0].Key != "slicer.vm.File:page" || ds[0].At != "steier.js:3" || ds[0].Fix != "run steier refresh --write --stage dev, then plan again" {
+	if len(ds) != 1 || ds[0].Code != "E_RESOURCE_GONE" || ds[0].Key != "slicer.vm.File:page" || ds[0].At != "steier.js:3" || ds[0].Fix != "run steier refresh --write --stage dev, then plan again" || ds[0].Blocked == nil || len(ds[0].Blocked) != 0 {
 		t.Errorf("apply --json diagnostics = %+v", ds)
 	}
 	e.want(1, []string{"apply"}, "E_RESOURCE_GONE", "\n  fix: run steier refresh --write --stage dev, then plan again")

@@ -29,6 +29,23 @@ func TestRewrite(t *testing.T) {
 		t.Errorf("Rewrite =\n%s (%d edits)\nwant\n%s (3 edits)", res.Code, res.Edits, want)
 	}
 
+	// A copy of one value asks the prelude. One with members of its own,
+	// or two spreads, stays an object literal.
+	for src, want := range map[string]string{
+		"const c = { ...a.b, }":           "const c = __d.copy(a.b)",
+		"const c = { ...{ ...x } }":       "const c = __d.copy(__d.copy(x))",
+		"const c = { ...a, d: 1 }":        "const c = { ...a, d: 1 }",
+		"const { ...c } = { ...a, ...b }": "const { ...c } = { ...a, ...b }",
+	} {
+		res, err := r.Rewrite(ctx, src, "steier.js")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Code != want {
+			t.Errorf("Rewrite(%s) = %s, want %s", src, res.Code, want)
+		}
+	}
+
 	// A syntax error is E_SYNTAX at the line acorn found it on, which for a
 	// missing parenthesis is the line after the one missing it.
 	for _, c := range []struct{ src, at, msg string }{
@@ -185,5 +202,17 @@ import("./lazy.js")
 	}
 	if len(res.ExportAll) != 1 || res.ExportAll[0] != "./all.js" {
 		t.Errorf("exportAll = %v", res.ExportAll)
+	}
+	if res.DefaultAt != "providers/site/components.js:8:1" {
+		t.Errorf("the default export is at %q", res.DefaultAt)
+	}
+	for src, want := range map[string]string{"const a = 1\nexport { a as default }": "m.js:2:10", "export * as default from \"./x.js\"": "m.js:1:1", "export const a = 1": ""} {
+		res, err := r.Rewrite(ctx, src, "m.js")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.DefaultAt != want {
+			t.Errorf("%s: the default export is at %q, want %q", src, res.DefaultAt, want)
+		}
 	}
 }

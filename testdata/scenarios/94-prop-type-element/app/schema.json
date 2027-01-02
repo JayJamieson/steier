@@ -1,0 +1,14 @@
+{
+  "name": "app",
+  "types": {
+    "svc.Thing": {
+      "props": {
+        "tags": { "type": "list", "of": { "type": "string" } },
+        "config": { "type": "object", "fields": { "host": { "type": "string" }, "port": { "type": "number" }, "ports": { "type": "list", "of": { "type": "number" } } } },
+        "any": { "type": "list" }
+      },
+      "outputs": { "name": { "type": "string" }, "port": { "type": "number" } }
+    }
+  },
+  "reads": { "svc.lookup": { "args": { "name": { "type": "string" } } } }
+}

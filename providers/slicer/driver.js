@@ -126,6 +126,17 @@ function slicerClient(config) {
         response: "text",
       });
     },
+    // uploadFolder unpacks the project folder dir into path on the VM, as
+    // slicer cp -r does: a tar stream in the cp API's tar mode.
+    async uploadFolder(hostname, path, dir, files, uid = 0) {
+      const size = files.reduce((n, f) => n + f.size, 0);
+      await ok(`copy ${dir} to ${path} on ${hostname}`, "POST", `${vm(hostname)}/cp`, {
+        query: { mode: "tar", path, uid: String(uid), gid: String(uid) },
+        body: { tar: dir },
+        headers: { "Content-Type": "application/x-tar", "X-Slicer-Unpacked-Size": String(size) },
+        response: "text",
+      });
+    },
     async download(hostname, path, dest) {
       const get = (mode, extra) =>
         call("GET", `${vm(hostname)}/cp`, { query: { path, mode, ...extra }, headers: { Accept: "application/octet-stream" }, response: { file: dest } });
@@ -134,12 +145,14 @@ function slicerClient(config) {
       if (r.status !== 200) throw failed(`copy ${path} from ${hostname}`, r);
       return r.body;
     },
-    async remove(hostname, path) {
+    async remove(hostname, ...paths) {
       if (!(await c.listVMs()).some((v) => v.hostname === hostname)) return;
-      const st = await call("GET", `${vm(hostname)}/fs/stat`, { query: { path }, response: "json" });
-      if (st.status === 404) return;
-      if (st.status !== 200) throw failed(`stat ${path} on ${hostname}`, st);
-      await ok(`remove ${path} on ${hostname}`, "DELETE", `${vm(hostname)}/fs/remove`, { query: { path, recursive: "false" }, response: "text" });
+      for (const path of paths) {
+        const st = await call("GET", `${vm(hostname)}/fs/stat`, { query: { path }, response: "json" });
+        if (st.status === 404) continue;
+        if (st.status !== 200) throw failed(`stat ${path} on ${hostname}`, st);
+        await ok(`remove ${path} on ${hostname}`, "DELETE", `${vm(hostname)}/fs/remove`, { query: { path, recursive: "false" }, response: "text" });
+      }
     },
     async vmExists(hostname) {
       return (await c.listVMs()).some((v) => v.hostname === hostname);
@@ -150,6 +163,22 @@ function slicerClient(config) {
 
 const sha256On = async (c, hostname, path) =>
   (await c.exec(hostname, { command: `sha256sum ${JSON.stringify(path)} | cut -d' ' -f1` })).stdout.trim();
+
+// sh quotes s for a POSIX shell.
+const sh = (s) => `'${s.replaceAll("'", `'\\''`)}'`;
+
+// folderSha256On is the hash of files under path on the VM, made as
+// steier.asset hashes a folder: one line per file, in the order fs.list
+// gives, of its path, a NUL and its SHA-256. It covers only those files,
+// so others in path are not drift. A missing file hashes as empty, so it
+// shows as drift, and a missing path gives "".
+const folderSha256On = async (c, hostname, path, files) =>
+  (await c.exec(hostname, {
+    command: `cd ${sh(path)} && for f in ${files.map(sh).join(" ")}; do printf '%s\\000%s\\n' "$f" "$(sha256sum < "$f" | cut -d' ' -f1)"; done | sha256sum | cut -d' ' -f1`,
+  })).stdout.trim();
+
+// under joins a folder's file path to where the folder is on the VM.
+const under = (path, f) => `${path.replace(/\/+$/, "")}/${f}`;
 
 // needVM fails an update of something on a VM whose VM is gone, as the
 // row recorded it, with E_RESOURCE_GONE.
@@ -244,20 +273,37 @@ const types = {
 
   "slicer.vm.File": {
     async apply(input) {
-      const { props, config } = input;
+      const { props, config, prior } = input;
       const c = slicerClient(config);
       await needVM(c, input);
+      const physical = `${props.vm}:${props.path}`;
+      if (props.source && (await fs.stat(props.source.path)).isDir) {
+        // A folder: its files are unpacked under path, and the row keeps
+        // their names, so refresh and destroy touch only those.
+        if (props.mode) throw coded("E_SLICER_FILE", `${input.key}: mode is for a file, and source ${props.source.path} is a folder`, "leave mode out: each file of a folder keeps its own permission bits");
+        const files = await fs.list(props.source.path);
+        const names = files.map((f) => f.path);
+        await c.uploadFolder(props.vm, props.path, props.source.path, files, props.uid ?? 0);
+        const left = (prior?.outputs?.files ?? []).filter((f) => !names.includes(f));
+        await c.remove(props.vm, ...left.map((f) => under(props.path, f)));
+        return { physical, outputs: { path: props.path, sha256: await folderSha256On(c, props.vm, props.path, names), files: names } };
+      }
       const body = props.source ? { file: props.source.path } : (props.content ?? "");
       await c.upload(props.vm, props.path, body, props.uid ?? 0, props.mode ?? "0644");
-      return { physical: `${props.vm}:${props.path}`, outputs: { path: props.path, sha256: await sha256On(c, props.vm, props.path) } };
+      return { physical, outputs: { path: props.path, sha256: await sha256On(c, props.vm, props.path) } };
     },
     async destroy({ prior }) {
-      await slicerClient(prior.config).remove(prior.props.vm, prior.props.path);
+      const c = slicerClient(prior.config);
+      // A folder's files go, and the folders they were in stay.
+      const files = prior.outputs?.files;
+      if (files) await c.remove(prior.props.vm, ...files.map((f) => under(prior.props.path, f)));
+      else await c.remove(prior.props.vm, prior.props.path);
     },
     async refresh({ prior }) {
       const c = slicerClient(prior.config);
       if (!(await c.vmExists(prior.props.vm))) return { exists: false };
-      const live = await sha256On(c, prior.props.vm, prior.props.path);
+      const files = prior.outputs.files;
+      const live = files ? await folderSha256On(c, prior.props.vm, prior.props.path, files) : await sha256On(c, prior.props.vm, prior.props.path);
       if (live === "") return { exists: false };
       return { exists: true, drift: live === prior.outputs.sha256 ? [] : [`content sha256 is ${live.slice(0, 12)}, state has ${prior.outputs.sha256.slice(0, 12)}`] };
     },

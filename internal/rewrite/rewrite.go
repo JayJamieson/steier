@@ -114,6 +114,9 @@ type Result struct {
 	// and ExportAll the modules it re-exports with export * from.
 	Exports   []string `json:"exports"`
 	ExportAll []string `json:"exportAll"`
+	// DefaultAt is where the file's default export is, as file:line:col,
+	// or empty when it has none.
+	DefaultAt string `json:"defaultAt,omitempty"`
 	// Error is a rule the file breaks, which Rewrite returns as its error.
 	Error *Broken `json:"error,omitempty"`
 }

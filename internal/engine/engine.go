@@ -196,7 +196,8 @@ type Question struct {
 	// Value is the ref of the value asked about, such as
 	// "fake.s3.Bucket:assets.region".
 	Value string `json:"value"`
-	// Ask is truthy, eq, lt, le, gt, ge or in.
+	// Ask is truthy, eq, lt, le, gt, ge, in, or startsWith, endsWith or
+	// includes of text.
 	Ask string `json:"ask"`
 	// Operand is the known value Value is compared with, a list of them
 	// for in, or {"$pending": ref} for another value known only after
@@ -461,6 +462,7 @@ func (e *Engine) rewriteAll(ctx context.Context, dir string) (fstest.MapFS, []ca
 	m := fstest.MapFS{}
 	var calls []call
 	imports := map[string][]rewrite.Import{} // each file's, as written
+	var defaultAt string                     // where the entry's default export is
 	folders := []string{componentMount}
 	err := filepath.WalkDir(dir, func(file string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -490,6 +492,9 @@ func (e *Engine) rewriteAll(ctx context.Context, dir string) (fstest.MapFS, []ca
 		if err != nil {
 			return err
 		}
+		if rel == EntryFile {
+			defaultAt = res.DefaultAt
+		}
 		imports[rel] = res.Imports
 		m[rel] = &fstest.MapFile{Data: []byte(res.Code)}
 		for _, p := range res.Providers {
@@ -503,7 +508,8 @@ func (e *Engine) rewriteAll(ctx context.Context, dir string) (fstest.MapFS, []ca
 	if err := checkImports(m, imports, folders); err != nil {
 		return nil, nil, err
 	}
-	m["__entry.js"] = &fstest.MapFile{Data: []byte(`import * as ns from "./` + EntryFile + `"; __steierOutputs(ns);`)}
+	at, _ := json.Marshal(defaultAt)
+	m["__entry.js"] = &fstest.MapFile{Data: []byte(`import * as ns from "./` + EntryFile + `"; __steierOutputs(ns, ` + string(at) + `);`)}
 	return m, calls, nil
 }
 
@@ -741,27 +747,19 @@ func digest(reg *provider.Registry) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// assetHash is the hash of the file or folder rel names in the project
+// dir, as provider.AssetHash makes it.
 func assetHash(dir, rel string) (string, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return "", err
 	}
 	defer root.Close()
-	st, err := root.Stat(rel)
-	if pe, ok := errors.AsType[*fs.PathError](err); ok {
-		return "", fmt.Errorf("asset %s: %v", rel, pe.Err)
-	} else if err != nil {
-		return "", err
-	}
-	if st.IsDir() {
-		return "", fmt.Errorf("asset %s is a directory", rel)
-	}
-	b, err := root.ReadFile(rel)
+	sum, err := provider.AssetHash(root, rel)
 	if err != nil {
-		return "", err
+		return "", provider.WithCode(provider.Code(err), fmt.Errorf("asset %w", err))
 	}
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:]), nil
+	return sum, nil
 }
 
 // errorAt is a load error at at, a location the rewriter writes: its
@@ -891,7 +889,11 @@ func (e *Engine) Pass(ctx context.Context, proj *Project, assume []Assumption, s
 			var res AssetResult
 			hash, err := assetHash(proj.Dir, p.Stop.Path)
 			if err != nil {
-				res.Error = &Failure{"E_ASSET_MISSING", err.Error()}
+				code := provider.Code(err)
+				if code == "" {
+					code = "E_ASSET_MISSING"
+				}
+				res.Error = &Failure{code, err.Error()}
 			}
 			res.Hash = hash
 			lk.Assets[p.Stop.Path] = res
@@ -913,6 +915,13 @@ func (e *Engine) read(ctx context.Context, proj *Project, r ReadReq) ReadResult 
 			code = "E_READ"
 		}
 		return ReadResult{Error: &Failure{code, err.Error()}}
+	}
+	// The planner typed the result by the schema while it was pending, so
+	// the result has to fit it.
+	if rs, ok := p.Schema().ReadOf(r.Type); ok && rs.Result != nil {
+		if err := rs.Result.CheckResult(val); err != nil {
+			return ReadResult{Error: &Failure{"E_READ", fmt.Sprintf("%s returned a result its schema does not describe: %v", r.Type, err)}}
+		}
 	}
 	return ReadResult{Value: val}
 }

@@ -14,7 +14,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -154,8 +153,9 @@ func doRequest(ctx context.Context, env provider.Env, r httpRequest) (httpRespon
 }
 
 // requestBody decodes the body forms: a string or secret handle is text, a
-// lone {file} or {base64} is bytes, and anything else is JSON whose string
-// leaves may be secret handles.
+// lone {file} or {base64} is bytes, {tar} (with gzip) is a project folder
+// as a tar stream, and anything else is JSON whose string leaves may be
+// secret handles.
 func requestBody(env provider.Env, raw json.RawMessage) (io.Reader, string, func(), error) {
 	none := func() {}
 	if len(raw) == 0 || string(raw) == "null" {
@@ -167,13 +167,23 @@ func requestBody(env provider.Env, raw json.RawMessage) (io.Reader, string, func
 	if err := dec.Decode(&v); err != nil {
 		return nil, "", none, err
 	}
+	if m, ok := v.(map[string]any); ok {
+		if p, ok := m["tar"].(string); ok && (len(m) == 1 || len(m) == 2 && m["gzip"] != nil) {
+			zip, ok := m["gzip"].(bool)
+			if !ok && m["gzip"] != nil {
+				return nil, "", none, fmt.Errorf("body.gzip must be true or false")
+			}
+			return tarBody(env, p, zip)
+		}
+	}
 	if m, ok := v.(map[string]any); ok && len(m) == 1 {
 		if p, ok := m["file"].(string); ok {
-			local, err := env.Local(p)
+			root, rel, err := projectRoot(env, p)
 			if err != nil {
 				return nil, "", none, err
 			}
-			f, err := os.Open(local)
+			f, err := root.Open(rel)
+			root.Close()
 			if err != nil {
 				return nil, "", none, err
 			}
@@ -281,14 +291,15 @@ func responseBody(env provider.Env, resp *http.Response, want json.RawMessage) (
 		return nil, fmt.Errorf("response must be \"json\", \"text\", \"bytes\" or {file}, not %s", want)
 	}
 	if kind == "file" && resp.StatusCode/100 == 2 {
-		local, err := env.Local(file.File)
+		root, rel, err := projectRoot(env, file.File)
 		if err != nil {
 			return nil, err
 		}
-		if err := os.MkdirAll(filepath.Dir(local), 0o755); err != nil {
+		defer root.Close()
+		if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
 			return nil, err
 		}
-		f, err := os.Create(local)
+		f, err := root.Create(rel)
 		if err != nil {
 			return nil, err
 		}

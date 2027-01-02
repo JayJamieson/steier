@@ -115,6 +115,11 @@
     return out;
   }
   const COMPARE = { eq: (a, b) => a === b, lt: (a, b) => a < b, le: (a, b) => a <= b, gt: (a, b) => a > b, ge: (a, b) => a >= b };
+  // TEXT_ASKS are the string methods that ask a question of text: each
+  // answers true or false, so text known only after apply gives a question
+  // that a decision asks, as a comparison does.
+  const TEXT_ASKS = ["startsWith", "endsWith", "includes"];
+  for (const m of TEXT_ASKS) COMPARE[m] = (a, b) => typeof a === "string" && String.prototype[m].call(a, b);
   // answered is the answer the assumptions so far give q, or undefined.
   function answered(q, falsy) {
     const key = questionKey(q);
@@ -138,6 +143,17 @@
     const a = answered(q, falsy);
     if (a !== undefined) return a !== negate;
     __cut(nativeStringify({ kind: "boolean", key: questionKey(q), question: q, at: at ?? where(), refs }));
+  }
+  // isTextInfo reports whether i is text known only after apply: joined
+  // around a value known after apply, or an output the schema says is a
+  // string.
+  const isTextInfo = (i) => i.kind === "join" || (i.kind === "pending" && i.type?.type === "string");
+  // textAsk is text.m(operand) of text known only after apply, m one of
+  // TEXT_ASKS: a question of it. Any other argument is a plain cut.
+  function textAsk(i, m, args) {
+    const o = args.length === 1 ? (lab(args[0])?.kind === "known" ? lab(args[0]).value : lab(args[0]) ? undefined : args[0]) : undefined;
+    if (typeof o !== "string") return cutPlain(i, `.${m} of it`);
+    return asking(question(valueRef(i), m, o), false, refsOf(i), falsyOf(i));
   }
   // asking is a decision's result as a value: a question, answered where
   // the program branches on it, or used as data once an assumption answers
@@ -188,6 +204,20 @@
 
   // fieldsOf is the fields of a pending object the schema describes.
   const fieldsOf = (info) => (info.kind === "pending" && info.type?.type === "object" && info.type.fields ? info.type.fields : undefined);
+  const noField = (what, k, names) => fail("E_NO_SUCH_ATTR", `${what} has no field ${k}. It has ${names.join(", ")}`, undefined, useName(k, names, "field"));
+  // typedResult is a read's known result, whose schema declares it an
+  // object of fields: reading a field it neither declares nor has is
+  // E_NO_SUCH_ATTR, as it is while the result is pending.
+  function typedResult(v, t, full) {
+    const f = t?.type === "object" ? t.fields : undefined;
+    if (!f || !isObj(v) || Array.isArray(v)) return v;
+    return new Proxy(v, {
+      get(o, k) {
+        if (typeof k === "string" && k !== "then" && k !== "toJSON" && !Object.hasOwn(f, k) && !Object.hasOwn(o, k) && !(k in Object.prototype)) noField(full, k, Object.keys(f));
+        return Reflect.get(o, k);
+      },
+    });
+  }
 
   function handler(info) {
     return {
@@ -206,13 +236,16 @@
           if (typeof m === "function") return (...args) => wrapKnown(m.apply(v, args.map(unwrapDeep)), info.from);
           return wrapKnown(m, info.from);
         }
-        if (k === Symbol.toPrimitive) return (hint) => cutPlain(info, `used as a ${hint} value`);
+        if (k === Symbol.toPrimitive) return (hint) => (info.kind === "question" ? asData(info, `an answer known only after apply, used as a ${hint} value`) : cutPlain(info, `used as a ${hint} value`));
         if (k === Symbol.iterator) return () => cutPlain(info, "a loop or spread over it");
         if (typeof k === "symbol") return undefined;
         if (info.kind === "pending") {
           const c = childOf(info, k);
           if (c) return make(c);
+          const f = fieldsOf(info);
+          if (f && !(k in Object.prototype)) noField(info.ref, k, Object.keys(f));
         }
+        if (TEXT_ASKS.includes(k) && isTextInfo(info) && !isSecretish(info)) return (...args) => textAsk(info, k, args);
         return cutPlain(info, `.${String(k)} of it`);
       },
       has(t, k) {
@@ -316,7 +349,7 @@
       if (i.kind === "question") return "boolean";
       if (i.kind === "join" || i.kind === "secret") return "string";
       const t = i.type?.type;
-      return t === "list" || t === "map" ? "object" : t ?? "object";
+      return t === "list" || t === "map" || t === "any" ? "object" : t ?? "object";
     },
     op(o, a, b, at) {
       const ia = lab(a), ib = lab(b);
@@ -385,6 +418,16 @@
       const list = [strs[0]];
       for (let k = 0; k < vals.length; k++) list.push(vals[k], strs[k + 1]);
       return join(list);
+    },
+    // copy is { ...v }. A copy of a list, a map or an object whose fields
+    // the schema does not name, known only after apply, is an object known
+    // only after apply, with the same ref.
+    copy(v) {
+      const i = lab(v);
+      if (i && i.kind === "pending" && !fieldsOf(i) && [undefined, "list", "map", "object"].includes(i.type?.type)) {
+        return make({ kind: "pending", root: i.root, ref: i.ref, type: { type: "object" } });
+      }
+      return { ...v };
     },
     stringify(v, replacer, space) {
       if (!hasLabel(v)) return nativeStringify(v, replacer, space);
@@ -532,15 +575,17 @@
   // kindOf is the field type v is known to have at plan, or undefined when
   // it is not known before apply. Text joined around a value known only
   // after apply is a string, and a comparison is a boolean. An output's
-  // type is its schema's. A read's result may be anything, and a secret
-  // handle fits any type, since no VM sees its value.
+  // type is its schema's, and so is a read's result's when its schema
+  // declares one. Otherwise a read's result may be anything, as may a part
+  // typed any, and a secret handle fits any type, since no VM sees its
+  // value.
   function kindOf(v) {
     const i = lab(v);
     if (i) {
       if (i.kind === "known") return kindOf(i.value);
       if (i.kind === "join") return "string";
       if (i.kind === "question") return "boolean";
-      if (i.kind === "pending" && i.root) return i.type?.type;
+      if (i.kind === "pending" && i.type?.type !== "any") return i.type?.type;
       return undefined;
     }
     if (v === null) return "null";
@@ -553,18 +598,36 @@
   const fits = (want, got) => want === "any" || got === undefined || got === want || (objectKinds.includes(want) && objectKinds.includes(got));
   const described = { string: "a string", number: "a number", boolean: "true or false", list: "a list", map: "an object", object: "an object" };
   const givenAs = { ...described, null: "null", function: "a function", symbol: "a symbol", bigint: "a bigint" };
-  // checkType ends the pass when the prop k of type is given a value known
-  // not to fit its schema.
-  function checkType(type, k, ps, v) {
+  // checkType ends the pass when the prop of type at path, such as tags[1]
+  // or config.port, is given a value known not to fit its schema field ps.
+  // It checks each element of a list whose field has an of, and each
+  // member of an object whose field has fields, as far as they are known.
+  function checkType(type, path, ps, v) {
+    if (!ps.type) return;
     const got = kindOf(v);
-    if (fits(ps.type, got)) return;
     const i = lab(v);
-    const given = i?.kind === "pending" ? `${i.ref}, ${givenAs[got] ?? got} known after apply` : givenAs[got] ?? got;
-    const fix = i?.kind === "join"
-      ? `pass ${described[ps.type]}. A template or a + with text makes a string, also around a value known after apply`
-      : got === "null" ? `pass ${described[ps.type]}, or leave ${k} out` : `pass ${described[ps.type]}`;
-    fail("E_PROP_TYPE", `${type}.${k} takes ${described[ps.type]}, and it is given ${given}`, undefined, fix);
+    if (!fits(ps.type, got)) {
+      const given = i?.kind === "pending" ? `${i.ref}, ${givenAs[got] ?? got} known after apply` : givenAs[got] ?? got;
+      const fix = i?.kind === "join"
+        ? `pass ${described[ps.type]}. A template or a + with text makes a string, also around a value known after apply`
+        : got === "null" && !path.endsWith("]") ? `pass ${described[ps.type]}, or leave ${path} out` : `pass ${described[ps.type]}`;
+      fail("E_PROP_TYPE", `${type}.${path} takes ${described[ps.type]}, and it is given ${given}`, undefined, fix);
+    }
+    const known = i ? (i.kind === "known" ? i.value : undefined) : v;
+    if (ps.type === "list" && ps.of && Array.isArray(known)) {
+      known.forEach((x, n) => checkType(type, `${path}[${n}]`, ps.of, x));
+    }
+    if (ps.type === "object" && ps.fields && isObj(known) && !Array.isArray(known)) {
+      for (const k of Object.keys(known)) {
+        if (Object.hasOwn(ps.fields, k) && known[k] !== undefined) checkType(type, `${path}.${k}`, ps.fields[k], known[k]);
+      }
+    }
   }
+
+  // echoable is whether a prop's value, as declared, is known at plan and
+  // holds no secret handle, so an output that echoes it is known too. A
+  // secretOk prop's handle stays out of the output.
+  const echoable = (v) => v !== undefined && v !== null && !/"\$(pending|secret|record|join)"/.test(nativeStringify(v));
 
   const declared = new Set();
   // renamed maps each renamedFrom key to the key that took it.
@@ -666,7 +729,7 @@
         if (!(k in cache)) {
           let v;
           if (action === "same" || (action === "update" && os.stable)) v = wrapKnown(row.outputs[k], [key]);
-          else if (os.echo && typeof props[os.echo] === "string") v = wrapKnown(props[os.echo], [key]);
+          else if (os.echo && echoable(sprops[os.echo])) v = wrapKnown(sprops[os.echo], [key]);
           else v = make({ kind: "pending", root: key, ref: `${key}.${k}`, type: os });
           cache[k] = v;
         }
@@ -706,7 +769,16 @@
         if (comps && Object.hasOwn(comps, svc)) return component(self, name, svc, comps[svc]);
         // A service is not called, so calling one names what can be.
         return new Proxy(function () {}, {
-          apply() {
+          apply(t2, self2, args) {
+            // An instance's config is fixed where steier.provider makes it.
+            if (svc === "with") {
+              const arg = args[0];
+              const given = plainObject(arg) && Object.keys(arg).length
+                ? Object.keys(arg).map((k) => `${k}: ${hasLabel(arg[k]) ? "..." : nativeStringify(arg[k]) ?? "..."}`).join(", ")
+                : "the config that differs";
+              fail("E_NO_WITH", `${name}.with(...) makes no instance: an instance's config is what its steier.provider call gives it`, undefined,
+                `declare another instance with that config: call steier.provider again with ${name}'s source and { ...its config, ${given} }`);
+            }
             const has = Object.keys(comps ?? {});
             // A type called without its service is the likeliest slip.
             const full = [...Object.keys(sc.types ?? {}), ...Object.keys(sc.reads ?? {})].find((t) => t.endsWith(`.${svc}`));
@@ -717,18 +789,19 @@
             if (typeof typeName === "symbol") return undefined;
             const full = `${name}.${svc}.${typeName}`;
             if (typeSchema(full)) return (id, props, options) => { needs(full); return declare(inst, full, id, props, options); };
-            if (readSchema(full)) return (args) => {
+            const rs = readSchema(full);
+            if (rs) return (args) => {
               needs(full);
               // Secret handles in the config or args pass to the provider,
               // which resolves them. Only a pending value defers the read.
               const sconfig = ser(inst.config, new Set());
               const sargs = ser(args ?? {}, new Set());
-              if (nativeStringify([sconfig, sargs]).includes('"$pending"')) return make({ kind: "pending", ref: `read:${full}(${nativeStringify(sargs)})`, type: { type: "object" } });
+              if (nativeStringify([sconfig, sargs]).includes('"$pending"')) return make({ kind: "pending", ref: `read:${full}(${nativeStringify(sargs)})`, type: rs.result ?? {} });
               const rk = nativeStringify([full, sconfig, sargs]);
               if (Object.hasOwn(READS, rk)) {
                 const r = READS[rk];
                 if (r.error) fail(r.error.code, r.error.message);
-                return r.value;
+                return typedResult(r.value, rs.result, full);
               }
               __cut(nativeStringify({ kind: "read", at: where(), read: { type: full, provider: name, config: sconfig, args: sargs, key: rk } }));
             };
@@ -918,9 +991,31 @@
   guard(Object, "is", "Object.is compares it by identity");
 
   globalThis.__d = __d;
-  globalThis.__steierOutputs = (ns) => {
+  // __steierOutputs records the stack's outputs: the entry's named exports,
+  // and the members of its default export, which is an object of them if
+  // it is there. defaultAt is where the default export is.
+  globalThis.__steierOutputs = (ns, defaultAt) => {
+    const all = {};
+    for (const k of Object.keys(ns)) if (k !== "default") all[k] = ns[k];
+    if (Object.hasOwn(ns, "default")) {
+      const at = defaultAt ? defaultAt.replace(/:\d+$/, "") : undefined;
+      const fix = "outputs are named exports, such as export const url = ..., or the members of an object a default export gives";
+      const d = ns.default, i = lab(d);
+      const members = i
+        ? (i.kind === "known" && isObj(i.value) && !Array.isArray(i.value) ? d : undefined)
+        : (typeof d === "object" && d !== null && [Object.prototype, null].includes(Object.getPrototypeOf(d)) ? d : undefined);
+      if (members === undefined) {
+        const what = i ? (i.kind === "record" ? "a resource" : i.kind === "secret" ? "a secret handle" : i.kind === "known" ? givenAs[kindOf(i.value)] ?? "a value" : "a value known only after apply")
+          : Array.isArray(d) ? "a list" : isObj(d) && typeof d !== "function" ? "an object that is not plain data" : givenAs[kindOf(d)] ?? "a value";
+        fail("E_OUTPUTS", `the default export of steier.js is ${what}, not an object of outputs`, at, fix);
+      }
+      for (const k of Object.keys(members)) {
+        if (Object.hasOwn(all, k)) fail("E_OUTPUTS", `${k} is both a named export of steier.js and a member of its default export`, at, fix);
+        all[k] = members[k];
+      }
+    }
     const deps = new Set(), out = {};
-    for (const k of Object.keys(ns)) out[k] = ser(ns[k], deps);
+    for (const k of Object.keys(all)) out[k] = ser(all[k], deps);
     __outputs(nativeStringify({ outputs: out, deps: [...deps].sort() }));
   };
 })();

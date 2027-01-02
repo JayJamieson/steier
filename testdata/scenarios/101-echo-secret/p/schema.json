@@ -1,0 +1,13 @@
+{
+  "name": "p",
+  "types": {
+    "net.Net": {
+      "props": { "name": { "type": "string" }, "tokens": { "type": "list", "secretOk": true }, "auth": { "type": "string", "secretOk": true } },
+      "outputs": {
+        "tokens": { "type": "list", "of": { "type": "string" }, "echo": "tokens" },
+        "auth": { "type": "string", "echo": "auth" }
+      }
+    },
+    "net.Use": { "props": { "value": { "type": "string" }, "auth": { "type": "string" } }, "outputs": {} }
+  }
+}

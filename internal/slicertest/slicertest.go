@@ -7,6 +7,7 @@
 package slicertest
 
 import (
+	"archive/tar"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -16,7 +17,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -133,8 +136,33 @@ func (s *Server) handler() http.Handler {
 		writeJSON(w, exec(v, cmd))
 	}))
 	mux.HandleFunc("POST /vm/{host}/cp", s.vmHandler(func(w http.ResponseWriter, r *http.Request, v *VM) {
+		q := r.URL.Query()
+		if q.Get("mode") == "tar" {
+			// Tar mode unpacks a stream of files under path, as slicer
+			// cp -r sends one.
+			if r.Header.Get("Content-Type") != "application/x-tar" {
+				http.Error(w, "tar mode takes application/x-tar", http.StatusBadRequest)
+				return
+			}
+			tr := tar.NewReader(r.Body)
+			for {
+				h, err := tr.Next()
+				if err == io.EOF {
+					break
+				}
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				if h.Typeflag == tar.TypeReg {
+					b, _ := io.ReadAll(tr)
+					v.Files[path.Join(q.Get("path"), h.Name)] = string(b)
+				}
+			}
+			return
+		}
 		b, _ := io.ReadAll(r.Body)
-		v.Files[r.URL.Query().Get("path")] = string(b)
+		v.Files[q.Get("path")] = string(b)
 	}))
 	mux.HandleFunc("GET /vm/{host}/cp", s.vmHandler(func(w http.ResponseWriter, r *http.Request, v *VM) {
 		data, ok := v.Files[r.URL.Query().Get("path")]
@@ -189,6 +217,20 @@ func exec(v *VM, cmd string) map[string]any {
 	if p, ok := strings.CutPrefix(cmd, "cat "); ok {
 		return out(v.Files[p])
 	}
+	if m := folderHash.FindStringSubmatch(cmd); m != nil {
+		// The Slicer driver's hash of a folder's files, as steier.asset
+		// makes it; a missing file hashes as empty.
+		dir, names := unquote(m[1])[0], unquote(m[2])
+		lines := sha256.New()
+		for _, n := range names {
+			sum := sha256.Sum256([]byte(v.Files[path.Join(dir, n)]))
+			if _, ok := v.Files[path.Join(dir, n)]; !ok {
+				sum = sha256.Sum256(nil)
+			}
+			fmt.Fprintf(lines, "%s\x00%s\n", n, hex.EncodeToString(sum[:]))
+		}
+		return out(hex.EncodeToString(lines.Sum(nil)) + "\n")
+	}
 	if rest, ok := strings.CutPrefix(cmd, "sha256sum "); ok {
 		data, ok := v.Files[strings.Trim(strings.Fields(rest)[0], `"`)]
 		if !ok {
@@ -206,6 +248,19 @@ func exec(v *VM, cmd string) map[string]any {
 		return map[string]any{"stderr": "fake failure", "exit_code": 1}
 	}
 	return out("fake: ran " + cmd + "\n")
+}
+
+// folderHash matches the command the Slicer driver runs to hash a folder's
+// files on a VM.
+var folderHash = regexp.MustCompile(`^cd ('(?:[^']|'\\'')*') && for f in ((?:'(?:[^']|'\\'')*' ?)*); do printf`)
+
+// unquote splits words that sh quotes, as the Slicer driver writes them.
+func unquote(s string) []string {
+	var words []string
+	for _, w := range regexp.MustCompile(`'((?:[^']|'\\'')*)'`).FindAllStringSubmatch(s, -1) {
+		words = append(words, strings.ReplaceAll(w[1], `'\''`, "'"))
+	}
+	return words
 }
 
 func (s *Server) sorted() []*VM {

@@ -6,10 +6,10 @@ A project is a directory with `steier.json` and an entry module, `steier.js`. Th
 
 | Name | What it does |
 | --- | --- |
-| `steier.provider(source, config)` | The provider `source` names, such as `steier.provider("./providers/slicer", { url: "/run/slicer.sock", token: steier.secret("slicer_token") })`. `source` is a folder of the project, a GitHub folder at a ref or an archive URL, written so steier finds it without running the program: see Providers below. Its types, reads and components hang off the result: `slicer.vm.VM(...)`, `slicer.groups.getGroup(...)`, `site.StaticSite("blog", { slicer })`. `config` is passed to every call, and may hold secret handles where the provider's schema allows them. A type or read of an instance whose config lacks a field the schema marks `required` is `E_PROVIDER_NEEDS_CONFIG`. |
+| `steier.provider(source, config)` | The provider `source` names, such as `steier.provider("./providers/slicer", { url: "/run/slicer.sock", token: steier.secret("slicer_token") })`. `source` is a folder of the project, a GitHub folder at a ref or an archive URL, written so steier finds it without running the program: see Providers below. Its types, reads and components hang off the result: `slicer.vm.VM(...)`, `slicer.groups.getGroup(...)`, `site.StaticSite("blog", { slicer })`. `config` is passed to every call, and may hold secret handles where the provider's schema allows them. A type or read of an instance whose config lacks a field the schema marks `required` is `E_PROVIDER_NEEDS_CONFIG`. An instance keeps its config: for another region or account, call `steier.provider` again with the same source and that config. `instance.with(config)` is `E_NO_WITH`. |
 | `steier.provider(source)` | The same as `{}` for config. A provider with only components, and no types or reads, takes no config: config for it, even `{}`, is `E_PROVIDER_NO_CONFIG`. |
 | `steier.secret(name)` | A handle to a secret, never its value. Only props marked `secretOk` or `secret` take it, alone or inside a template string. The value comes from `STEIER_SECRET_<NAME>` or from `steier secret set <name>`. A secret that changed shows as an update of every resource whose props take it. |
-| `steier.asset(path)` | A file in the project, as `{ path, hash }`. Pass it to a prop that copies files, such as `source` of `slicer.vm.File`. Editing the file changes the hash, so the resource updates. |
+| `steier.asset(path)` | A file or folder in the project, as `{ path, hash }`, hashed at plan. Pass it to a prop that copies files, such as `source` of `slicer.vm.File`. Editing the file, or any file in the folder, changes the hash, so the resource updates. `hash` is plain data, such as a trigger. A folder's hash covers each file in it by its path and bytes, and a symlink in it counts as the file it points to. One that leads out of the project, to a folder or to nothing is `E_ASSET`. `docs/providers.md` says how a provider reads a folder. |
 | `steier.outputs(path, { stage })` | Another stack's outputs as of its last apply, as plain data, such as `steier.outputs("../core", { stage: steier.stage })`. `path` is the other project's directory from this one's, starting with `./` or `../`, or `"."` for this project. `stage` is always written: `steier.stage` for the stage being planned, or a stage's name such as `"prod"`. See "Other stacks". |
 | `steier.component(id, fn)` | Runs `fn` with `id/` prefixed to every resource ID declared inside it, and returns what `fn` returns. |
 | `steier.stage` | The stage name, such as `"dev"`. Plain data, safe to branch on. |
@@ -59,12 +59,12 @@ A provider's `components.js` exports its components, and a program calls them on
 
 ## Known and pending values
 
-An output is **known** when the state has it and the resource is unchanged, and **pending** when it will exist only after apply. Pending values flow into props, template strings, `JSON.stringify` and an array's `join` as placeholders, and apply fills them in round by round. A spread of an object output whose schema names its fields flows field by field. A built-in such as `Math.max` on a known value gives a known value that still depends on its resource.
+An output is **known** when the state has it and the resource is unchanged, and **pending** when it will exist only after apply. Pending values flow into props, template strings, `JSON.stringify` and an array's `join` as placeholders, and apply fills them in round by round. A spread of an object output whose schema names its fields flows field by field. A copy of one value, `{ ...x }`, of a list, a map or an object whose fields the schema does not name is an object known only after apply, and flows as the value it copies did. A spread of one into an object with members of its own is a plain cut, because its keys are known only after apply. A built-in such as `Math.max` on a known value gives a known value that still depends on its resource.
 
 Anything else on a pending value ends the current pass at that line, a **cut**:
 
-- A decision (`if`, `? :`, `&&`, `||`, `===`, `<`, `list.includes(x)` of a list of known values, and so on) is a **boolean cut**. `plan` previews each answer.
-- Any other use (`.slice()`, arithmetic, `Math.max`, a loop, a spread of a list, `indexOf`) is a **plain cut**. `plan` shows what comes before it. The rest is planned once apply has produced the value.
+- A decision (`if`, `? :`, `&&`, `||`, `===`, `<`, `list.includes(x)` of a list of known values, and so on) is a **boolean cut**. `plan` previews each answer. `startsWith`, `endsWith` and `includes` of text known only after apply, with known text as the argument, ask a question as `===` does: the call cuts nothing, a decision on its answer is a boolean cut, and any other use of the answer, such as `String(answer)`, is a plain cut there.
+- Any other use (`.slice()`, arithmetic, `Math.max`, a loop, a spread of a list into a list, `indexOf`) is a **plain cut**. `plan` shows what comes before it. The rest is planned once apply has produced the value.
 - `x === null` and `typeof x` on an output are answered from its schema type without a cut. An output is never null, and one that is an object, a list or a map is always truthy. A read whose arguments are pending may find nothing, which is `null`, never `undefined`.
 
 A `try`/`catch` cannot swallow a cut.
@@ -75,11 +75,11 @@ At apply, once the values land, the program runs again. When what it does past t
 
 ## Reads
 
-A read, such as `slicer.groups.getGroup({ name: "vm" })`, asks the provider about something steier does not manage. Its result is a plain, known value. A failed read stops the plan with `E_READ` or the provider's code.
+A read, such as `slicer.groups.getGroup({ name: "vm" })`, asks the provider about something steier does not manage. Its result is a plain, known value. A read whose args hold a value known only after apply runs after apply, and its result is pending until then. When the read's schema declares its `result`, a pending result's fields are typed, as outputs are, and reading one it does not declare is `E_NO_SUCH_ATTR`. A failed read stops the plan with `E_READ` or the provider's code, and so does a result that does not fit its schema.
 
 ## Outputs
 
-Every `export` of `steier.js` is an output of the stack. `plan` and `apply` print them, and an apply that converges saves them in the stage's state, where other stacks read them. `steier status` shows them.
+Every named `export` of `steier.js` is an output of the stack, such as `export const url = web.url`. A default export that is an object adds each of its members as an output, as `export default { url, policy }` does. Any other default export, such as a list, or a member with the name of a named export, is `E_OUTPUTS` at the export. `plan` and `apply` print them, and an apply that converges saves them in the stage's state, where other stacks read them. `steier status` shows them.
 
 ## Other stacks
 
@@ -117,14 +117,17 @@ Every error steier reports is `{ code, at, message, fix }`. `at` is the file and
 | `E_PROVIDER_FETCH` | `steier lock` or a fetch of a pin failed: the host, the ref, or an archive steier refuses. | check the source and the network, set GITHUB_TOKEN for a private repository, and run the command again |
 | `E_LOCK_MISMATCH` | A fetched or cached folder does not have the digest its pin holds. | run steier lock --update if the source moved on purpose, and commit steier.lock |
 | `E_UNKNOWN_TYPE` | The provider has no such type, read or component. | call a type as instance.`<service>`.`<Type>`(...); steier schema lists them |
+| `E_NO_WITH` | The program called `.with(config)` on an instance. An instance's config is what its `steier.provider` call gives it. | declare another instance with that config: call steier.provider again with the same source and the config that differs |
 | `E_UNKNOWN_PROP` | The type has no such prop, or the provider no such config key. | use one of the names the message lists |
 | `E_MISSING_PROP` | A declaration leaves out a prop the schema marks `required`, or gives it `undefined`. | add the props the message lists |
-| `E_PROP_TYPE` | A prop is given a value known at plan not to be its schema's type: a literal, text joined around a value known after apply, or an output of another type. A value known only after apply whose type the plan does not know fits any prop. | pass a value of the type the message names |
-| `E_NO_SUCH_ATTR` | The type has no such output. | read one of the outputs the message lists |
+| `E_PROP_TYPE` | A prop, or an element or member of one that its schema describes with `of` or `fields`, is given a value known at plan not to be its schema's type: a literal, text joined around a value known after apply, or an output of another type. A value known only after apply whose type the plan does not know fits any prop. | pass a value of the type the message names |
+| `E_NO_SUCH_ATTR` | The type has no such output, or an object output or a read's result, whose schema declares its fields, has no such field. | read one of the outputs or fields the message lists |
 | `E_ID_DERIVED` | A resource's or component's ID is built from a resource output. | key the resource by a literal, an index or a value known at plan |
 | `E_DUPLICATE_KEY` | Two resources share a key. | give one of them another ID, or put one in a steier.component |
 | `E_OPTION` | A resource's options name an option there is not, or give one in another form. `steier.outputs` without its stage, or with a path or stage not in its form. | write the option in the form the reference shows |
-| `E_ASSET_MISSING` | `steier.asset` names a file that does not exist in the project. | fix the path, from the project's directory |
+| `E_OUTPUTS` | The default export of `steier.js` is not an object of outputs, such as a list, or one of its members has the name of a named export. | export each output by name, such as export const url = ..., or export default an object of them |
+| `E_ASSET_MISSING` | `steier.asset` names a file or folder that does not exist in the project. | fix the path, from the project's directory |
+| `E_ASSET` | `steier.asset` names something steier does not hash: a folder holding a symlink out of the project, to a folder or to nothing, or a file that is neither regular nor a folder. | copy what the symlink points to into the folder, or leave it out |
 | `E_RENAME` | A `renamedFrom` cannot move its row: both keys have one, the old key is still declared, or two resources name it. | name the old key in one renamedFrom, and stop declaring it |
 | `E_RECREATE_AMBIGUOUS` | A plan deletes a resource of a type its schema marks `stateful`, such as a VM, while it creates one of the same type and props under another key. | add renamedFrom with the old key to keep it, or apply the delete and the create apart |
 | `E_PROTECTED` | A plan, destroy or `stage rm` would delete or replace a protected resource. | take protect off in a deploy of its own, then make the change |
@@ -146,7 +149,7 @@ Every error steier reports is `{ code, at, message, fix }`. `at` is the file and
 | `E_OWNED` | At apply: a create found a thing of its name that this stack did not make, or an update found its thing's name on another resource's. | adopt it with the ID in the message, or change the ID |
 | `E_RESOURCE_GONE` | At apply: an update found its thing gone. | run steier refresh --write --stage `<stage>`, then plan again |
 | `E_TIMEOUT` | At apply: a create, update or delete ran past its timeout. | apply again to pick up what it started, or raise the timeouts option |
-| `E_READ` | A read, or a read of another stack's state, failed with no code of its own. | the message says what failed; fix it and plan again |
+| `E_READ` | A read, or a read of another stack's state, failed with no code of its own, or a read returned a result that does not fit the `result` its schema declares. | the message says what failed; fix it and plan again |
 | `E_NO_PROJECT` | The directory has no `steier.json`. | run steier init, or pass --dir with the project's directory |
 | `E_STAGE_UNKNOWN` | A `--stage` the project does not have. | run steier stage new `<stage>`, or pass a stage steier stage ls lists |
 | `E_STAGE_NOT_EMPTY` | `stage rm` of a stage that holds resources. | run steier destroy --stage `<stage>` first; --force forgets them on purpose and deletes nothing |
@@ -165,6 +168,7 @@ The Slicer provider's own codes, besides steier's `E_NOT_FOUND`, `E_OWNED` and `
 | `E_SLICER_CONFIG` | The Slicer provider's config lacks `url`, or `group` when the daemon has more than one host group. | give steier.provider the url of the daemon, and a group the message lists |
 | `E_SLICER_API` | The Slicer daemon answered with an error, such as 401 for a wrong token. | check the daemon and the token, set with steier secret set slicer_token --stage `<stage>` |
 | `E_EXEC_FAILED` | A `slicer.vm.Exec` command exited with a status other than 0. | fix the command, or set allowFailure: true |
+| `E_SLICER_FILE` | A `slicer.vm.File` sets `mode` with a `source` that is a folder. | leave mode out: each file of a folder keeps its own permission bits |
 
 ## Providers
 
@@ -200,11 +204,11 @@ The Slicer provider is the folder `providers/slicer` in the steier repository.
 | Type | Props | Outputs |
 | --- | --- | --- |
 | `slicer.vm.VM` | `group`, `cpus`, `ramGb`, `tags`, `userdata` (all replace the VM; `cpus`, `ramGb` and `userdata` are writeOnly) | `hostname`, `ip`, `group` |
-| `slicer.vm.File` | `vm`, `path` (both required, both replace), `content` (secretOk) or `source` (an asset), `mode`, `uid` | `path`, `sha256` |
+| `slicer.vm.File` | `vm`, `path` (both required, both replace), `content` (secretOk) or `source` (an asset, a file or a folder), `mode` (a file only), `uid` | `path`, `sha256`, `files` (a folder's) |
 | `slicer.vm.Exec` | `vm`, `run` (both required; `run` secretOk), `env` (secretOk), `uid`, `cwd`, `triggers`, `allowFailure`, `destroy` | `exitCode`, `stdout` |
 | `slicer.vm.Download` | `vm`, `path`, `dest` (all required; `dest` inside the project), `triggers` | `dest`, `sha256`, `bytes` |
 
-A VM can be adopted by its hostname. The others cannot (`E_NO_IMPORT`). An update whose VM is gone fails with `E_RESOURCE_GONE`, and so does an update of a File, Exec or Download on it. Slicer reuses hostnames, so an update that finds its VM's hostname on the VM of another resource of the stage fails with `E_OWNED`. Either way `steier refresh --write` drops the row, and the next plan creates it. Read: `slicer.groups.getGroup({ name })` returns `{ name, cpus, ramGb, count }`. An Exec runs again when its props change, so put what should re-run it in `triggers`. Output from an Exec has every secret value replaced with `***`.
+A VM can be adopted by its hostname. The others cannot (`E_NO_IMPORT`). An update whose VM is gone fails with `E_RESOURCE_GONE`, and so does an update of a File, Exec or Download on it. Slicer reuses hostnames, so an update that finds its VM's hostname on the VM of another resource of the stage fails with `E_OWNED`. Either way `steier refresh --write` drops the row, and the next plan creates it. A File whose `source` is a folder unpacks the folder's files under `path`, as `slicer cp -r` does. Its `sha256` is the folder's asset hash, made on the VM from those files alone, and `files` names them, so a file in `path` that steier did not copy is not drift, and a delete removes only the files, leaving their folders. An update removes the files that have left the folder. Read: `slicer.groups.getGroup({ name })` returns `{ name, cpus, ramGb, count }`. An Exec runs again when its props change, so put what should re-run it in `triggers`. Output from an Exec has every secret value replaced with `***`.
 
 Config: `url` is the daemon's unix socket path (starting with `/` or `./`) or its http(s) URL. `token` is a secret handle sent as a bearer token, usually `steier.secret("slicer_token")` after `steier secret set slicer_token < ~/.slicer/token`. `group` is the default host group, needed when the daemon has more than one.
 
@@ -212,4 +216,4 @@ Config: `url` is the daemon's unix socket path (starting with `/` or `./`) or it
 
 `steier --help` lists them. Each takes `--dir <project>` and `--json`, and the stage-scoped ones take `--stage <name>` (default `dev`).
 
-**The loop.** Edit `steier.js`, run `steier plan --json` and read `diagnostics` first: each is `{ code, at, message, fix }`, so apply the `fix` (see Errors). Then read the plan's `changes`, its `stop`, where a cut ended the pass, and its `previews`. Apply, and read `status`: `converged`, `incomplete` with the next plan in `next`, which another `steier apply` applies, `aborted`, or `failed` with `diagnostics`, one for each change that failed, with its `key`. A command's other errors print `{ error, code, diagnostics }`. Exit codes: 0 done, 1 failed, 2 a usage error, or drift for `refresh --check`, 3 incomplete.
+**The loop.** Edit `steier.js`, run `steier plan --json` and read `diagnostics` first: each is `{ code, at, message, fix }`, so apply the `fix` (see Errors). Then read the plan's `complete`, false when a cut ended the pass before the program's end, its `summary`, the changes counted by action, such as `{ "create": 7 }`, its `changes`, its `stop`, where the cut was, and its `previews`, each a plan of its own. Apply, and read `status`: `converged`, `incomplete` with the next plan in `next`, which another `steier apply` applies, `aborted`, or `failed` with `diagnostics`, one for each change that failed, with its `key` and the keys `blocked` by it, left undone because they wait on it, directly or through one another. A failed `destroy` reports the same. A command's other errors print `{ error, code, diagnostics }`. Exit codes: 0 done, 1 failed, 2 a usage error, or drift for `refresh --check`, 3 incomplete.

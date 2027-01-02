@@ -140,9 +140,114 @@ func (s Schema) TypeOf(full string) (Type, bool) {
 	return t, ok
 }
 
-// Read is one read. Its result is whatever JSON Provider.Read returns.
+// ReadOf returns the read with the full name full, such as
+// "slicer.groups.getGroup".
+func (s Schema) ReadOf(full string) (Read, bool) {
+	rest, ok := strings.CutPrefix(full, s.Name+".")
+	if !ok {
+		return Read{}, false
+	}
+	r, ok := s.Reads[rest]
+	return r, ok
+}
+
+// Read is one read. Its result is the JSON Provider.Read returns.
 type Read struct {
 	Args Fields `json:"args,omitempty"`
+	// Result, when set, is the type of what the read returns, as an
+	// output's: a type, with of and fields. The planner then knows the
+	// type of a result that is pending, and of each of its fields, and a
+	// field the result does not declare is E_NO_SUCH_ATTR. Any part of it
+	// may be any, which the planner does not check. Without it, a result
+	// may be anything.
+	Result *Field `json:"result,omitempty"`
+}
+
+// checkResult reports a read's result type, or an element or member of
+// it, with no type, a type of no kind or a flag, which a result does not
+// take.
+func checkResult(where string, f Field) error {
+	if !slices.Contains(kinds, f.Type) {
+		return fmt.Errorf("schema: %s has type %q, which is none of string, number, boolean, list, map, object and any", where, f.Type)
+	}
+	if f.Replace || f.Secret || f.SecretOK || f.Required || f.WriteOnly || f.Echo != "" || f.Stable {
+		return fmt.Errorf("schema: %s has a flag, and a read's result takes only type, of and fields", where)
+	}
+	if f.Of != nil {
+		if err := checkResult(where+"[]", *f.Of); err != nil {
+			return err
+		}
+	}
+	for _, m := range f.Fields {
+		if err := checkResult(where+"."+m.Name, m); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// CheckResult reports where the JSON value v, a read's result, does not
+// fit the result type f. null fits any type, since a read may find
+// nothing, and so does a member left out. A member f does not declare, or
+// a part typed any, is not checked.
+func (f Field) CheckResult(v json.RawMessage) error {
+	var x any
+	if err := json.Unmarshal(v, &x); err != nil {
+		return err
+	}
+	return fitsResult("result", f, x)
+}
+
+func fitsResult(where string, f Field, v any) error {
+	if v == nil || f.Type == Any {
+		return nil
+	}
+	ok := false
+	switch f.Type {
+	case String:
+		_, ok = v.(string)
+	case Number:
+		_, ok = v.(float64)
+	case Boolean:
+		_, ok = v.(bool)
+	case List:
+		var l []any
+		if l, ok = v.([]any); ok && f.Of != nil {
+			for i, e := range l {
+				if err := fitsResult(fmt.Sprintf("%s[%d]", where, i), *f.Of, e); err != nil {
+					return err
+				}
+			}
+		}
+	case Map, Object:
+		var m map[string]any
+		if m, ok = v.(map[string]any); ok {
+			for _, mf := range f.Fields {
+				if err := fitsResult(where+"."+mf.Name, mf, m[mf.Name]); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if !ok {
+		return fmt.Errorf("%s is %s, and the schema says %s", where, jsonKind(v), f.Type)
+	}
+	return nil
+}
+
+// jsonKind names the kind of a decoded JSON value.
+func jsonKind(v any) string {
+	switch v.(type) {
+	case string:
+		return "a string"
+	case float64:
+		return "a number"
+	case bool:
+		return "a boolean"
+	case []any:
+		return "a list"
+	}
+	return "an object"
 }
 
 // Kind is a field's value type.
@@ -184,8 +289,8 @@ type Field struct {
 	// back, so an import cannot report it. An adoption takes the
 	// program's value for it.
 	WriteOnly bool `json:"writeOnly,omitempty"`
-	// Echo (outputs): the output equals the named string prop, so it is
-	// known at plan time.
+	// Echo (outputs): the output equals the named prop, of the output's
+	// type, so it is known at plan time when the prop's value is.
 	Echo string `json:"echo,omitempty"`
 	// Stable (outputs): an update leaves the output unchanged, so it stays
 	// known while its resource is updated.
@@ -305,9 +410,28 @@ func checkKind(where string, f Field) error {
 	return nil
 }
 
+// checkEcho reports an output o of the type name that echoes what it
+// cannot: no prop, a prop of another type, or a secret prop, whose handle
+// an output cannot hold. A map and an object are one JSON type.
+func checkEcho(name string, props Fields, o Field) error {
+	if o.Echo == "" {
+		return nil
+	}
+	p, ok := props.Get(o.Echo)
+	switch {
+	case !ok:
+		return fmt.Errorf("schema: %s output %s echoes %s, which is not a prop", name, o.Name, o.Echo)
+	case p.Secret:
+		return fmt.Errorf("schema: %s output %s echoes %s, a secret prop: an output cannot hold a secret handle", name, o.Name, o.Echo)
+	case p.Type != o.Type && !(slices.Contains([]Kind{Map, Object}, p.Type) && slices.Contains([]Kind{Map, Object}, o.Type)):
+		return fmt.Errorf("schema: %s output %s, of type %s, echoes %s, a prop of type %s", name, o.Name, o.Type, o.Echo, p.Type)
+	}
+	return nil
+}
+
 // Check reports the first problem with the schema: a name that is not a
-// lowercase identifier, a field with no type or one of no kind, an echo that names no string
-// prop, a timeout that is not a duration, a transient code that is not an
+// lowercase identifier, a field with no type or one of no kind, an echo of
+// no prop, of a secret prop or of a prop of another type, a timeout that is not a duration, a transient code that is not an
 // E_ code, writeOnly on a field that is not a prop, required on a field
 // that is neither config nor a prop, or config on a provider with no types
 // and no reads.
@@ -366,17 +490,19 @@ func (s Schema) Check() error {
 			return fmt.Errorf("schema: %s timeouts %w", name, err)
 		}
 		for _, o := range t.Outputs {
-			if o.Echo == "" {
-				continue
-			}
-			if p, ok := t.Props.Get(o.Echo); !ok || p.Type != String {
-				return fmt.Errorf("schema: %s output %s echoes %s, which is not a string prop", name, o.Name, o.Echo)
+			if err := checkEcho(name, t.Props, o); err != nil {
+				return err
 			}
 		}
 	}
 	for name, r := range s.Reads {
 		if err := check(name+".args", r.Args); err != nil {
 			return err
+		}
+		if r.Result != nil {
+			if err := checkResult(name+".result", *r.Result); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
