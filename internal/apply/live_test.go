@@ -19,6 +19,10 @@ func TestCreateOfAThingAnotherMadeIsOwned(t *testing.T) {
 	if res.Status != Failed || res.Code != "E_OWNED" || !strings.Contains(res.Message, "fake-9") {
 		t.Fatalf("apply = %+v", res)
 	}
+	// The provider's fix names the ID to adopt.
+	if d := res.Diagnostics; len(d) != 1 || d[0].Key != "fake.s3.Bucket:assets" || d[0].At != "steier.js:1" || !strings.Contains(d[0].Fix, `{ adopt: "fake-9" }`) {
+		t.Errorf("diagnostics = %+v", d)
+	}
 	if f.runner.State.Get("fake.s3.Bucket:assets") != nil || len(f.fake.Physicals()) != 1 {
 		t.Errorf("E_OWNED recorded a row or made a bucket: live %v", f.fake.Physicals())
 	}
@@ -42,6 +46,9 @@ func TestUpdateOfAGoneThingIsResourceGone(t *testing.T) {
 	res := f.apply(nil)
 	if res.Status != Failed || res.Code != "E_RESOURCE_GONE" || len(f.fake.Physicals()) != 0 {
 		t.Fatalf("apply = %+v, live %v", res, f.fake.Physicals())
+	}
+	if d := res.Diagnostics; len(d) != 1 || d[0].Fix != "run steier refresh --write --stage dev, then plan again" {
+		t.Errorf("diagnostics = %+v", d)
 	}
 	if _, err := f.runner.Refresh(ctx, true); err != nil {
 		t.Fatal(err)

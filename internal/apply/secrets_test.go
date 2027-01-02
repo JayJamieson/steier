@@ -64,6 +64,9 @@ func TestSavedPlanStopsWhenASecretRotates(t *testing.T) {
 	if res.Status != Failed || res.Code != "E_SECRET_ROTATED" || !strings.Contains(res.Message, "secret db") || len(f.fake.Calls()) != 0 {
 		t.Fatalf("apply = %+v, calls %v", res, f.fake.Calls())
 	}
+	if d := res.Diagnostics; len(d) != 1 || d[0].Code != "E_SECRET_ROTATED" || !strings.HasPrefix(d[0].Fix, "plan again") {
+		t.Errorf("diagnostics = %+v", d)
+	}
 	f.runner.Engine.Env.Secrets = provider.StaticSecrets{"db": "s3cr3t-value"}
 	if res := f.apply(saved); res.Status != Converged {
 		t.Errorf("apply with the secret the plan pinned = %+v", res)
