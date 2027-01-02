@@ -1,6 +1,6 @@
 # steier reference
 
-A project is a directory with `steier.json` and an entry module, `steier.js`. The program is ordinary JavaScript (ES modules, imports of other `.js` files in the project). It declares what should exist. `steier apply` makes it so.
+A project is a directory with `steier.json` and an entry module, `steier.js`. The program is ordinary JavaScript (ES modules, imports of other `.js` files in the project by a path starting with `./` or `../`). It declares what should exist. `steier apply` makes it so.
 
 ## The steier global
 
@@ -99,7 +99,7 @@ slicer.vm.File("env", { vm: web.hostname, path: "/etc/app.env", content: `DB=${c
 
 ## Errors
 
-Every error steier reports is `{ code, at, message, fix }`. `at` is the file and line of the program, where there is one, and `fix` is the next step: the command to run or the change to make. `plan --json` and `apply --json` list them as `diagnostics`, and a terminal prints the fix under the message. A fix below names the stage the command ran for as `<stage>`. A site that knows a better fix, such as the name nearest a misspelt one, or the ID to adopt that a provider gives, says it in place of the one here.
+Every error steier reports is `{ code, at, message, fix }`. `at` is the file and line of the program or of a provider's components, from the project, where there is one, and `fix` is the next step: the command to run or the change to make. `plan --json` and `apply --json` list them as `diagnostics`, and a terminal prints the fix under the message. A fix below names the stage the command ran for as `<stage>`. A site that knows a better fix, such as the name nearest a misspelt one, or the ID to adopt that a provider gives, says it in place of the one here.
 
 | Code | When | Fix |
 | --- | --- | --- |

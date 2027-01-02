@@ -97,7 +97,7 @@ func TestEveryCodeHasAnEntry(t *testing.T) {
 // section is the Errors section of the reference, made from the catalog.
 func section() string {
 	return "## Errors\n\n" +
-		"Every error steier reports is `{ code, at, message, fix }`. `at` is the file and line of the program, where there is one, and `fix` is the next step: the command to run or the change to make. `plan --json` and `apply --json` list them as `diagnostics`, and a terminal prints the fix under the message. A fix below names the stage the command ran for as `<stage>`. A site that knows a better fix, such as the name nearest a misspelt one, or the ID to adopt that a provider gives, says it in place of the one here.\n\n" +
+		"Every error steier reports is `{ code, at, message, fix }`. `at` is the file and line of the program or of a provider's components, from the project, where there is one, and `fix` is the next step: the command to run or the change to make. `plan --json` and `apply --json` list them as `diagnostics`, and a terminal prints the fix under the message. A fix below names the stage the command ran for as `<stage>`. A site that knows a better fix, such as the name nearest a misspelt one, or the ID to adopt that a provider gives, says it in place of the one here.\n\n" +
 		Table("") +
 		"\nThe Slicer provider's own codes, besides steier's `E_NOT_FOUND`, `E_OWNED` and `E_RESOURCE_GONE`:\n\n" +
 		Table("slicer")
