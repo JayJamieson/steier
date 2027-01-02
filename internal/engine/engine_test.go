@@ -40,7 +40,7 @@ func planDir(t *testing.T, files map[string]string, stage string) *Plan {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return e.Plan(ctx, proj, nil, NewLookups(), nil)
+	return e.Plan(ctx, proj, nil, NewLookups())
 }
 
 func TestStageAndAssets(t *testing.T) {
@@ -145,7 +145,7 @@ steier.provider("./p").dns.Record("top", { name: "t", value: "1" })
 	if len(opened) != 1 || opened[0] != filepath.Join(dir, "p") {
 		t.Errorf("opened %v, want the one folder both files name", opened)
 	}
-	p := e.Plan(ctx, proj, nil, NewLookups(), nil).Pass
+	p := e.Plan(ctx, proj, nil, NewLookups()).Pass
 	if !p.Complete() || len(p.Decls) != 2 {
 		t.Errorf("pass = %+v", p)
 	}
@@ -153,7 +153,7 @@ steier.provider("./p").dns.Record("top", { name: "t", value: "1" })
 	_ = os.WriteFile(filepath.Join(dir, "steier.js"), []byte(`const f = steier.provider; f("./p")`), 0o644)
 	_ = os.Remove(filepath.Join(dir, "lib", "a.js"))
 	proj, _ = e.Load(ctx, dir, "dev")
-	if st := e.Plan(ctx, proj, nil, NewLookups(), nil).Pass.Stop; st == nil || st.Code != "E_PROGRAM" {
+	if st := e.Plan(ctx, proj, nil, NewLookups()).Pass.Stop; st == nil || st.Code != "E_PROGRAM" {
 		t.Errorf("an indirect steier.provider call = %+v", st)
 	}
 
@@ -192,7 +192,7 @@ steier.provider(src).dns.Record("r", { name: "r", value: "1" })
 		if len(opened) != 1 || opened[0] != filepath.Join(dir, "p-"+stage) {
 			t.Errorf("%s opened %v", stage, opened)
 		}
-		if p := e.Plan(ctx, proj, nil, NewLookups(), nil).Pass; !p.Complete() || len(p.Decls) != 1 {
+		if p := e.Plan(ctx, proj, nil, NewLookups()).Pass; !p.Complete() || len(p.Decls) != 1 {
 			t.Errorf("%s: pass = %+v", stage, p)
 		}
 	}

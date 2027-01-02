@@ -69,7 +69,7 @@ func TestComponentLocations(t *testing.T) {
 		if c := proj.Components["site"]; c.File != prefix+"components.js" || strings.Join(c.Names, ",") != "StaticSite" {
 			t.Errorf("components = %+v", c)
 		}
-		p := e.Plan(ctx, proj, nil, NewLookups(), nil).Pass
+		p := e.Plan(ctx, proj, nil, NewLookups()).Pass
 		if len(p.Decls) != 1 || p.Decls[0].At != prefix+"components.js:2" || p.Decls[0].Key != "site.page.Page:blog/page" {
 			t.Errorf("%s: decls = %+v", src, p.Decls)
 		}
@@ -86,7 +86,7 @@ func TestComponentLocations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p := e.Plan(ctx, proj, nil, NewLookups(), nil).Pass; !p.Complete() || p.Decls[0].At != filepath.ToSlash(rel)+"/components.js:1" {
+	if p := e.Plan(ctx, proj, nil, NewLookups()).Pass; !p.Complete() || p.Decls[0].At != filepath.ToSlash(rel)+"/components.js:1" {
 		t.Errorf("a folder outside the project: %+v", p)
 	}
 }
@@ -158,7 +158,7 @@ func TestComponentRules(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		st := e.Plan(ctx, proj, nil, NewLookups(), nil).Pass.Stop
+		st := e.Plan(ctx, proj, nil, NewLookups()).Pass.Stop
 		if st == nil || st.Code != c.code || st.At != c.at || !strings.Contains(st.Message, c.want) {
 			t.Errorf("%s / %s: stop = %+v, want %s at %s %q", c.components, c.program, st, c.code, c.at, c.want)
 		}

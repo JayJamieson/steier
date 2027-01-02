@@ -131,7 +131,7 @@ func stop(why error, before string) (Status, string, string) {
 // Plan plans proj against the runner's state.
 func (r *Runner) Plan(ctx context.Context, proj *engine.Project) *View {
 	lk := engine.NewLookups()
-	pl := r.Engine.Plan(ctx, proj, r.State.JSON(), lk, nil)
+	pl := r.Engine.Plan(ctx, proj, r.State.JSON(), lk)
 	v := NewView(pl, r.State)
 	v.Pins = pinsOf(pl, lk)
 	return v
