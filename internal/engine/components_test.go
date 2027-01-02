@@ -115,7 +115,8 @@ func TestComponentRules(t *testing.T) {
 		{map[string]string{"site/components.js": `export const then = () => {}`}, "E_PROVIDER_LOAD", "cannot be named then"},
 		{map[string]string{"site/components.js": "", "site/schema.json": `{"name":"site"}`, "steier.js": `steier.provider("./site")`}, "", ""},
 		{map[string]string{"site/schema.json": `{"name":"site"}`, "steier.js": `steier.provider("./site")`}, "E_PROVIDER_LOAD", "provider site from ./site has no types, no reads and no components.js: it offers nothing"},
-		{map[string]string{"steier.js": `import { StaticSite } from "./.providers/site/components.js"`}, "E_IMPORT", "steier.js:1:1: ./.providers/site/components.js is not a file of the project"},
+		{map[string]string{"steier.js": `import { StaticSite } from "./.providers/site/components.js"`}, "E_IMPORT", "steier.js:1:1: .providers/site/components.js is in a provider folder"},
+		{map[string]string{"lib/a.js": `export * from "../site/components.js"`, "steier.js": `import "./lib/a.js"`, "site/components.js": `export function StaticSite() {}`}, "E_IMPORT", "lib/a.js:1:1: site/components.js is in a provider folder, not a module of the program"},
 	} {
 		dir := t.TempDir()
 		files := map[string]string{"steier.js": program, "site/schema.json": siteSchema}
