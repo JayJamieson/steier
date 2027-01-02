@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/JayJamieson/steier/internal/diag"
 	"github.com/JayJamieson/steier/internal/engine"
 	"github.com/JayJamieson/steier/internal/provider"
 	"github.com/JayJamieson/steier/internal/state"
@@ -98,6 +99,9 @@ type Result struct {
 	Outputs json.RawMessage `json:"outputs,omitempty"`
 	Events  []Event         `json:"events"`
 	Next    *View           `json:"next,omitempty"`
+	// Diagnostics are the failures of a failed run, each with its fix:
+	// one for each change that failed, or the run's own.
+	Diagnostics []diag.Diagnostic `json:"diagnostics"`
 }
 
 // errAborted is why a run halts when steier abort asks it to.
@@ -138,6 +142,7 @@ func (r *Runner) Plan(ctx context.Context, proj *engine.Project) *View {
 	v := NewView(pl, r.State, rotatedRows(r.State.Snapshot(), r.Engine.Env.Secrets))
 	v.Pins = pinsOf(pl, lk)
 	v.secrets = provider.PinSecrets(planSecrets(pl), r.Engine.Env.Secrets, nil)
+	fillFixes(v, diag.Context{Stage: proj.Stage})
 	return v
 }
 
@@ -197,7 +202,7 @@ func (r *Runner) repin(ctx context.Context, approved Pins, lk *engine.Lookups) (
 // change that no branch of the saved plan allows.
 func (r *Runner) Apply(ctx context.Context, proj *engine.Project, approved *Saved) Result {
 	start := time.Now()
-	var res Result
+	res := Result{Diagnostics: []diag.Diagnostic{}}
 	progress := r.Progress
 	r.Progress = func(e Event) {
 		res.Events = append(res.Events, e)
@@ -206,10 +211,25 @@ func (r *Runner) Apply(ctx context.Context, proj *engine.Project, approved *Save
 		}
 	}
 	defer func() { r.Progress = progress }()
+	dc := diag.Context{Stage: proj.Stage}
 	end := func(s Status, code, format string, args ...any) Result {
 		res.Status, res.Code, res.Message = s, code, fmt.Sprintf(format, args...)
 		res.Elapsed = time.Since(start)
+		if s == Failed && len(res.Diagnostics) == 0 {
+			res.Diagnostics = []diag.Diagnostic{diag.New(code, res.At, res.Message, res.Fix, dc)}
+		}
 		return res
+	}
+	// endErr fails the run with err, and the fix it carries.
+	endErr := func(err error) Result {
+		res.Fix = provider.Fix(err)
+		return end(Failed, provider.Code(err), "%s", err.Error())
+	}
+	// endStop fails the run where the program broke a rule.
+	endStop := func(st *engine.Stop) Result {
+		res.At, res.Fix = st.At, st.Fix
+		res.Diagnostics = []diag.Diagnostic{diag.New(st.Code, st.At, st.Message, st.Fix, dc)}
+		return end(Failed, st.Code, "%s at %s: %s", st.Code, st.At, st.Message)
 	}
 	// The run reads other stacks once, and an approved plan's pins are
 	// checked against what it reads.
@@ -250,7 +270,7 @@ func (r *Runner) Apply(ctx context.Context, proj *engine.Project, approved *Save
 			return end(Failed, "", "%s", msg)
 		}
 		if p.Stop != nil && p.Stop.Kind == engine.StopError {
-			return end(Failed, p.Stop.Code, "%s at %s: %s", p.Stop.Code, p.Stop.At, p.Stop.Message)
+			return endStop(p.Stop)
 		}
 		used = append(used, p.Uses...)
 		rows := r.State.Snapshot()
@@ -272,14 +292,13 @@ func (r *Runner) Apply(ctx context.Context, proj *engine.Project, approved *Save
 		if p.Stop == nil {
 			var err error
 			if leave, err = leaving(rows, declared); err != nil {
-				return end(Failed, provider.Code(err), "%s", err.Error())
+				return endErr(err)
 			}
 			if err := dropsUsed(r.State.StackConsumers(), p.Outputs); err != nil {
-				return end(Failed, provider.Code(err), "%s", err.Error())
+				return endErr(err)
 			}
 			if s := recreated(p.Decls, leave, rows); s != nil {
-				res.At, res.Fix = s.At, s.Fix
-				return end(Failed, s.Code, "%s at %s: %s", s.Code, s.At, s.Message)
+				return endStop(s)
 			}
 		}
 		// Moves take a round of their own, so the next pass plans each
@@ -343,7 +362,7 @@ func (r *Runner) Apply(ctx context.Context, proj *engine.Project, approved *Save
 				}
 			}
 			if stopped, err := r.leave(ctx, leave, rows); err != nil {
-				return end(Failed, provider.Code(err), "%s", err.Error())
+				return endErr(err)
 			} else if stopped != "" {
 				status, code, msg := stop(r.halted(ctx, false), stopped)
 				return end(status, code, "%s", msg)
@@ -356,7 +375,7 @@ func (r *Runner) Apply(ctx context.Context, proj *engine.Project, approved *Save
 			// Other stacks read the outputs from the state, and each stack
 			// this one read records what it uses.
 			if err := r.settle(ctx, out.Outputs, readsOf(p.Uses, lk)); err != nil {
-				return end(Failed, provider.Code(err), "%s", err.Error())
+				return endErr(err)
 			}
 			return end(Converged, "", "")
 		}
@@ -381,7 +400,7 @@ func (r *Runner) Apply(ctx context.Context, proj *engine.Project, approved *Save
 		// applied.
 		if reads := readsOf(used, lk); !slices.EqualFunc(reads, claimed, sameRead) {
 			if err := r.claim(ctx, reads); err != nil {
-				return end(Failed, provider.Code(err), "%s", err.Error())
+				return endErr(err)
 			}
 			claimed = reads
 		}
@@ -414,15 +433,18 @@ func (r *Runner) Apply(ctx context.Context, proj *engine.Project, approved *Save
 			}
 			if o.err != nil {
 				if firstErr == nil {
-					firstErr = provider.WithCode(provider.Code(o.err), fmt.Errorf("%s %s: %s", o.d.Action, o.d.Key, firstLine(o.err)))
+					firstErr = provider.WithFix(provider.WithCode(provider.Code(o.err), fmt.Errorf("%s %s: %s", o.d.Action, o.d.Key, firstLine(o.err))), provider.Fix(o.err))
 				}
+				d := diag.FromError(o.err, dc)
+				d.Key, d.At, d.Message = o.d.Key, o.d.At, fmt.Sprintf("%s %s: %s", o.d.Action, o.d.Key, d.Message)
+				res.Diagnostics = append(res.Diagnostics, d)
 				r.emit(Event{Kind: EventFailed, Round: round, Key: o.d.Key, Action: o.d.Action, Err: firstLine(o.err)})
 			} else {
 				r.emit(Event{Kind: EventDone, Round: round, Key: o.d.Key, Action: o.d.Action})
 			}
 		}
 		if firstErr != nil {
-			return end(Failed, provider.Code(firstErr), "%s", firstErr.Error())
+			return endErr(firstErr)
 		}
 	}
 	return end(Failed, "", "gave up after %d rounds", MaxRounds)
@@ -663,7 +685,7 @@ func (r *Runner) leave(ctx context.Context, changes []Change, rows map[string]*s
 		}
 		if err != nil {
 			r.emit(Event{Kind: EventFailed, Key: c.Key, Action: c.Action, Err: firstLine(err)})
-			return "", provider.WithCode(provider.Code(err), fmt.Errorf("%s %s: %s", c.Action, c.Key, firstLine(err)))
+			return "", provider.WithFix(provider.WithCode(provider.Code(err), fmt.Errorf("%s %s: %s", c.Action, c.Key, firstLine(err))), provider.Fix(err))
 		}
 		r.emit(Event{Kind: EventDone, Key: c.Key, Action: c.Action, Physical: c.Physical})
 	}
@@ -686,7 +708,7 @@ func (r *Runner) DestroyPlan() ([]Change, error) {
 // anything is deleted.
 func (r *Runner) Destroy(ctx context.Context) Result {
 	start := time.Now()
-	res := Result{Status: Converged}
+	res := Result{Status: Converged, Diagnostics: []diag.Diagnostic{}}
 	progress := r.Progress
 	r.Progress = func(e Event) {
 		res.Events = append(res.Events, e)
@@ -708,6 +730,8 @@ func (r *Runner) Destroy(ctx context.Context) Result {
 	switch {
 	case err != nil:
 		res.Status, res.Code, res.Message = Failed, provider.Code(err), err.Error()
+		res.Fix = provider.Fix(err)
+		res.Diagnostics = []diag.Diagnostic{diag.FromError(err, diag.Context{Stage: r.Engine.Env.Stage})}
 	case stopped != "":
 		res.Status, res.Code, res.Message = stop(r.halted(ctx, false), stopped)
 	}
