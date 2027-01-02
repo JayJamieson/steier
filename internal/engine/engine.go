@@ -155,6 +155,7 @@ const (
 	StopRead    StopKind = "read"    // a read the engine has not served
 	StopAsset   StopKind = "asset"   // an asset the engine has not hashed
 	StopImport  StopKind = "import"  // an adopt the engine has not imported
+	StopStack   StopKind = "stack"   // another stack's outputs the engine has not read
 	StopError   StopKind = "error"   // the program broke a rule, with Code
 )
 
@@ -169,15 +170,34 @@ type Stop struct {
 	Refs    []string   `json:"refs,omitempty"`
 	Read    *ReadReq   `json:"read,omitempty"`
 	Import  *ImportReq `json:"import,omitempty"`
+	Stack   *StackReq  `json:"stack,omitempty"`
 	Path    string     `json:"path,omitempty"`
+}
+
+// StackReq is a steier.outputs call: the other project's directory from
+// this one's, as the program wrote it, and the stage. Key is its key in
+// Lookups.Stacks, "<path>@<stage>".
+type StackReq struct {
+	Path  string `json:"path"`
+	Stage string `json:"stage"`
+	Key   string `json:"key"`
+}
+
+// Use is an output of another stack the program used: the stack's key in
+// Lookups.Stacks and the output's name.
+type Use struct {
+	Stack  string `json:"stack"`
+	Output string `json:"output"`
 }
 
 // Pass is the result of running the program once.
 type Pass struct {
 	Decls   []Decl
 	Outputs json.RawMessage
-	Stop    *Stop
-	Err     error
+	// Uses are the other stacks' outputs the pass used, each once.
+	Uses []Use
+	Stop *Stop
+	Err  error
 }
 
 // Complete reports whether the program ran to its end.
@@ -211,18 +231,35 @@ type ImportResult struct {
 	Error    *Failure        `json:"error,omitempty"`
 }
 
+// StackResult is another stack's outputs as of its last apply, and the
+// name of its project.
+type StackResult struct {
+	Project string          `json:"project,omitempty"`
+	Outputs json.RawMessage `json:"outputs,omitempty"`
+	Error   *Failure        `json:"error,omitempty"`
+}
+
 // Lookups holds what the engine has served to the program: reads by their
-// key, assets by path and imports by their lookup. Reusing one across
-// passes serves each once.
+// key, assets by path, imports by their lookup and other stacks' outputs
+// by "<path>@<stage>". Reusing one across passes serves each once.
 type Lookups struct {
 	Reads   map[string]ReadResult
 	Assets  map[string]AssetResult
 	Imports map[string]ImportResult
+	Stacks  map[string]StackResult
 }
 
 // NewLookups returns empty lookups.
 func NewLookups() *Lookups {
-	return &Lookups{Reads: map[string]ReadResult{}, Assets: map[string]AssetResult{}, Imports: map[string]ImportResult{}}
+	return &Lookups{Reads: map[string]ReadResult{}, Assets: map[string]AssetResult{}, Imports: map[string]ImportResult{}, Stacks: map[string]StackResult{}}
+}
+
+// Stacks reads other stacks' outputs for the stage being planned. path is
+// the other project's directory from this one's, as the program wrote it.
+// An error's code is the program's: E_STACK_GONE, E_STACK_CYCLE, or
+// another.
+type Stacks interface {
+	Outputs(ctx context.Context, path, stage string) (project string, outputs json.RawMessage, err error)
 }
 
 // Project is a loaded program: every .js file rewritten, in memory, and
@@ -249,6 +286,9 @@ type Engine struct {
 	Open     Opener
 	// Env is lent to providers that serve reads.
 	Env provider.Env
+	// Stacks serves steier.outputs. Without it, every other stack is
+	// E_STACK_GONE.
+	Stacks Stacks
 }
 
 // Load reads and rewrites every .js file under dir, skipping hidden
@@ -389,6 +429,8 @@ func (e *Engine) runPass(ctx context.Context, proj *Project, assume map[string]b
 	rj, _ := json.Marshal(lk.Reads)
 	asj, _ := json.Marshal(lk.Assets)
 	ij, _ := json.Marshal(lk.Imports)
+	sj, _ := json.Marshal(lk.Stacks)
+	used := map[Use]bool{}
 	stage, _ := json.Marshal(proj.Stage)
 	names, _ := json.Marshal(proj.names)
 	install := sandbox.InstallerFunc(func(h sandbox.Host) error {
@@ -417,8 +459,15 @@ func (e *Engine) runPass(ctx context.Context, proj *Project, assume map[string]b
 				p.Decls = append(p.Decls, d)
 			},
 			"__outputs": func(s string) { p.Outputs = json.RawMessage(s) },
-			"__cut":     stop,
-			"__fail":    stop,
+			"__use": func(s string) {
+				var u Use
+				if json.Unmarshal([]byte(s), &u) == nil && !used[u] {
+					used[u] = true
+					p.Uses = append(p.Uses, u)
+				}
+			},
+			"__cut":  stop,
+			"__fail": stop,
 		}
 		for name, f := range natives {
 			err := g.Set(ctx, name, vm.FuncOf(name, func(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
@@ -429,7 +478,7 @@ func (e *Engine) runPass(ctx context.Context, proj *Project, assume map[string]b
 				return err
 			}
 		}
-		for name, v := range map[string]string{"__ASSUME": string(aj), "__STATE": string(state), "__SCHEMA": string(proj.Schema), "__READS": string(rj), "__ASSETS": string(asj), "__IMPORTS": string(ij), "__STAGE": string(stage), "__PROVIDER_NAMES": string(names)} {
+		for name, v := range map[string]string{"__ASSUME": string(aj), "__STATE": string(state), "__SCHEMA": string(proj.Schema), "__READS": string(rj), "__ASSETS": string(asj), "__IMPORTS": string(ij), "__STACKS": string(sj), "__STAGE": string(stage), "__PROVIDER_NAMES": string(names)} {
 			if err := g.Set(ctx, name, v); err != nil {
 				return err
 			}
@@ -454,8 +503,8 @@ func (e *Engine) runPass(ctx context.Context, proj *Project, assume map[string]b
 	return p
 }
 
-// Pass runs the program, serving the reads, assets and imports it asks for
-// until it gets past them. Each is served off the sandbox, between passes.
+// Pass runs the program, serving the reads, assets, imports and other
+// stacks' outputs it asks for until it gets past them. Each is served off the sandbox, between passes.
 func (e *Engine) Pass(ctx context.Context, proj *Project, assume map[string]bool, state json.RawMessage, lk *Lookups) Pass {
 	for {
 		p := e.runPass(ctx, proj, assume, state, lk)
@@ -466,6 +515,9 @@ func (e *Engine) Pass(ctx context.Context, proj *Project, assume map[string]bool
 		case p.Stop != nil && p.Stop.Kind == StopImport:
 			r := p.Stop.Import
 			lk.Imports[r.Lookup] = e.importThing(ctx, proj, *r)
+		case p.Stop != nil && p.Stop.Kind == StopStack:
+			r := p.Stop.Stack
+			lk.Stacks[r.Key] = e.ReadStack(ctx, r.Path, r.Stage)
 		case p.Stop != nil && p.Stop.Kind == StopAsset:
 			var res AssetResult
 			hash, err := assetHash(proj.Dir, p.Stop.Path)
@@ -494,6 +546,23 @@ func (e *Engine) read(ctx context.Context, proj *Project, r ReadReq) ReadResult 
 		return ReadResult{Error: &Failure{code, err.Error()}}
 	}
 	return ReadResult{Value: val}
+}
+
+// ReadStack reads another stack's outputs, as steier.outputs(path, {
+// stage }) gets them.
+func (e *Engine) ReadStack(ctx context.Context, path, stage string) StackResult {
+	if e.Stacks == nil {
+		return StackResult{Error: &Failure{"E_STACK_GONE", fmt.Sprintf("%s@%s: nothing can read another stack here", path, stage)}}
+	}
+	project, outputs, err := e.Stacks.Outputs(ctx, path, stage)
+	if err != nil {
+		code := provider.Code(err)
+		if code == "" {
+			code = "E_STACK_GONE"
+		}
+		return StackResult{Error: &Failure{code, err.Error()}}
+	}
+	return StackResult{Project: project, Outputs: outputs}
 }
 
 func (e *Engine) importThing(ctx context.Context, proj *Project, r ImportReq) ImportResult {

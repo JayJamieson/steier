@@ -12,6 +12,7 @@
   const READS = JSON.parse(__READS);
   const ASSETS = JSON.parse(__ASSETS);
   const IMPORTS = JSON.parse(__IMPORTS);
+  const STACKS = JSON.parse(__STACKS);
   const PROVIDER_NAMES = JSON.parse(__PROVIDER_NAMES);
   const typeSchema = (full) => {
     const [provider, ...rest] = full.split(".");
@@ -529,6 +530,62 @@
     __cut(nativeStringify({ kind: "asset", at: where(), path }));
   }
 
+  // outputs is steier.outputs: another stack's outputs as of its last
+  // apply, which Go reads off the owner goroutine, as it serves a read.
+  // They are plain data. Each name the program touches is a use, which the
+  // plan pins.
+  function outputs(path, options) {
+    const form = 'such as steier.outputs("../core", { stage: steier.stage })';
+    if (lab(path) || typeof path !== "string" || !(path === "." || path.startsWith("./") || path.startsWith("../"))) {
+      fail("E_OPTION", `the path of steier.outputs is another project's directory from this one's, starting with ./ or ../, or "." for this project, ${form}`);
+    }
+    const needStage = `steier.outputs("${path}") needs its stage: { stage: steier.stage } for the stage being planned, or a stage's name, such as { stage: "prod" }`;
+    if (options === undefined || options === null) fail("E_OPTION", needStage);
+    if (!plainObject(options)) fail("E_OPTION", `the options of steier.outputs are { stage }, ${form}`);
+    for (const k of Object.keys(options)) if (k !== "stage") fail("E_OPTION", `steier.outputs has no option ${k}. It takes only stage`);
+    let stage = options.stage;
+    if (lab(stage)?.kind === "known") stage = lab(stage).value;
+    if (stage === undefined) fail("E_OPTION", needStage);
+    if (lab(stage) || typeof stage !== "string" || stage === "") {
+      fail("E_OPTION", `the stage of steier.outputs("${path}") is a stage's name known before apply, such as steier.stage or "prod"`);
+    }
+    const key = `${path}@${stage}`;
+    if (!Object.hasOwn(STACKS, key)) __cut(nativeStringify({ kind: "stack", at: where(), stack: { path, stage, key } }));
+    const s = STACKS[key];
+    if (s.error) fail(s.error.code, s.error.message);
+    const out = s.outputs ?? {};
+    const names = Object.keys(out);
+    const use = (k) => __use(nativeStringify({ stack: key, output: k }));
+    const cache = Object.create(null);
+    function value(k) {
+      if (!Object.hasOwn(out, k)) fail("E_OUTPUT_MISSING", `${key} has no output ${k}. ${names.length ? `It has ${names.join(", ")}` : "It exports none"}`);
+      if (nativeStringify(out[k]).includes('"$secret"')) {
+        fail("E_SECRET_OUTPUT", `output ${k} of ${key} holds a secret handle, and steier does not pass secrets between stacks. Set the secret in this stack too, and use steier.secret`);
+      }
+      use(k);
+      return JSON.parse(nativeStringify(out[k]));
+    }
+    const readOnly = () => fail("E_PROGRAM", `the outputs of ${key} are read-only`);
+    return new Proxy({}, {
+      get(t, k) {
+        if (typeof k === "symbol" || k === "then") return undefined;
+        if (!(k in cache)) cache[k] = value(k);
+        return cache[k];
+      },
+      has(t, k) {
+        if (typeof k !== "string") return false;
+        use(k);
+        return Object.hasOwn(out, k);
+      },
+      ownKeys() { for (const k of names) use(k); return names; },
+      getOwnPropertyDescriptor(t, k) {
+        if (typeof k !== "string" || !Object.hasOwn(out, k)) return undefined;
+        return { value: this.get(t, k), enumerable: true, configurable: true, writable: false };
+      },
+      set: readOnly, defineProperty: readOnly, deleteProperty: readOnly,
+    });
+  }
+
   __d.provider = (file, path, config) => {
     const name = PROVIDER_NAMES[`${file}\0${path}`];
     if (name === undefined) fail("E_UNKNOWN_PROVIDER", `no provider folder was loaded for ${path}`);
@@ -540,6 +597,7 @@
     stage: JSON.parse(__STAGE),
     secret: (name) => make({ kind: "secret", ref: `secret:${name}` }),
     asset,
+    outputs,
     component(id, fn) { const old = prefix; prefix = `${old}${id}/`; try { return fn(); } finally { prefix = old; } },
   });
 

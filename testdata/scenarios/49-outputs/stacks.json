@@ -1,0 +1,4 @@
+{
+  "../core@dev": { "project": "core", "outputs": { "domain": "example.com", "ips": ["10.0.0.1", "10.0.0.2"], "zone": "z-1" } },
+  ".@prod": { "project": "web", "outputs": { "ip": "10.1.0.1" } }
+}
