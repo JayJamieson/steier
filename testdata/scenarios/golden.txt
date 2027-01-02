@@ -46,7 +46,7 @@
 == 06b-builtin
    expect: PLAIN CUT at line 4 (Math.min computes from the pending number). 
       create  fake.s3.Bucket:assets props={}  (steier.js:3)
-      PLAIN CUT at steier.js:4: used as a number value (on fake.s3.Bucket:assets.port)
+      PLAIN CUT at steier.js:4: Math.min computes from it (on fake.s3.Bucket:assets.port)
 == 07-loop
    expect: PLAIN CUT at line 4 (loop over a pending list). 
       create  fake.s3.Bucket:assets props={}  (steier.js:3)
@@ -108,7 +108,7 @@
 == 20-redeploy-builtin
    expect: the function is created with size 443, and depends on the bucket: Math.max keeps where the known value came from. 
       same    fake.s3.Bucket:assets props={}  (steier.js:3)
-      create  fake.lambda.Function:api props={"size":443}  (steier.js:4)
+      create  fake.lambda.Function:api deps=fake.s3.Bucket:assets props={"size":443}  (steier.js:4)
       complete, outputs={"outputs":{},"deps":[]}
 == 21-spread
    expect: the function is created, with config pending on the endpoint's host: a spread of an object whose schema names its fields flows field by field. 
