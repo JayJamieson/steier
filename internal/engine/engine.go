@@ -30,6 +30,7 @@ import (
 	"github.com/JayJamieson/ajar/source"
 	"github.com/hajimehoshi/ekuma"
 
+	"github.com/JayJamieson/steier/internal/pin"
 	"github.com/JayJamieson/steier/internal/provider"
 	"github.com/JayJamieson/steier/internal/rewrite"
 )
@@ -281,10 +282,19 @@ type Project struct {
 // Opener loads the provider in a folder.
 type Opener func(dir string) (provider.Provider, error)
 
+// Remote finds the folder of a remote source at its pin in steier.lock. A
+// source with no pin is E_PROVIDER_UNLOCKED.
+type Remote interface {
+	Locate(ctx context.Context, src provider.Source) (dir string, origin provider.Origin, err error)
+}
+
 // Engine runs programs.
 type Engine struct {
 	Rewriter *rewrite.Rewriter
 	Open     Opener
+	// Remote locates remote sources. Without it every remote source is
+	// E_PROVIDER_UNLOCKED.
+	Remote Remote
 	// Env is lent to providers that serve reads.
 	Env provider.Env
 	// Stacks serves steier.outputs. Without it, every other stack is
@@ -292,19 +302,95 @@ type Engine struct {
 	Stacks Stacks
 }
 
+// call is a steier.provider call in a program file.
+type call struct {
+	file string
+	rewrite.ProviderRef
+}
+
 // Load reads and rewrites every .js file under dir, skipping hidden
-// directories, out, node_modules and provider folders, and opens each
-// provider folder a steier.provider call names, relative to its file.
+// directories, out, node_modules and provider folders, and opens the
+// provider each steier.provider call names in stage: a folder relative to
+// its file, or a remote source at its pin.
 func (e *Engine) Load(ctx context.Context, dir, stage string) (*Project, error) {
+	m, calls, err := e.rewriteAll(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	proj := &Project{Dir: dir, Stage: stage, FS: m, Providers: provider.NewRegistry(), names: map[string]string{}}
+	type loaded struct {
+		p      provider.Provider
+		dir    string
+		origin provider.Origin
+	}
+	opened := map[provider.Source]loaded{}
+	for _, c := range calls {
+		src, err := stageSource(c, stage)
+		if err != nil {
+			return nil, err
+		}
+		l, ok := opened[src]
+		if !ok {
+			if src.Remote() {
+				if e.Remote == nil {
+					return nil, provider.Errorf("E_PROVIDER_UNLOCKED", "%s: %s has no pin: run steier lock", c.At, src)
+				}
+				if l.dir, l.origin, err = e.Remote.Locate(ctx, src); err != nil {
+					return nil, fmt.Errorf("%s: %w", c.At, err)
+				}
+			} else {
+				l.dir, l.origin = filepath.Join(dir, filepath.FromSlash(src.Dir)), provider.LocalOrigin(src.Dir)
+			}
+			if l.p, err = e.Open(l.dir); err != nil {
+				return nil, provider.Errorf("E_PROVIDER_LOAD", "%s: provider %s: %v", c.At, src, err)
+			}
+			opened[src] = l
+		}
+		if err := proj.Providers.Register(l.p, l.dir, l.origin); err != nil {
+			return nil, fmt.Errorf("%s: %w", c.At, err)
+		}
+		proj.names[c.At] = l.p.Schema().Name
+	}
+	if proj.Schema, err = json.Marshal(proj.Providers.Schemas()); err != nil {
+		return nil, err
+	}
+	proj.Digest = digest(proj.Providers)
+	return proj, nil
+}
+
+// Sources returns every source the program's steier.provider calls name,
+// in every stage, each once, in the order found. steier lock pins the
+// remote ones.
+func (e *Engine) Sources(ctx context.Context, dir string) ([]provider.Source, error) {
+	_, calls, err := e.rewriteAll(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	var out []provider.Source
+	seen := map[provider.Source]bool{}
+	for _, c := range calls {
+		for _, v := range c.Source.Values() {
+			src, err := provider.ParseSource(v, c.file)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", c.At, err)
+			}
+			if !seen[src] {
+				seen[src] = true
+				out = append(out, src)
+			}
+		}
+	}
+	return out, nil
+}
+
+// rewriteAll rewrites every program file under dir, in memory, and lists
+// the steier.provider calls in them.
+func (e *Engine) rewriteAll(ctx context.Context, dir string) (fstest.MapFS, []call, error) {
 	if _, err := os.Stat(filepath.Join(dir, EntryFile)); err != nil {
-		return nil, fmt.Errorf("no %s in %s: run steier init", EntryFile, dir)
+		return nil, nil, fmt.Errorf("no %s in %s: run steier init", EntryFile, dir)
 	}
 	m := fstest.MapFS{}
-	type ref struct {
-		file string
-		rewrite.ProviderRef
-	}
-	var refs []ref
+	var calls []call
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -333,77 +419,42 @@ func (e *Engine) Load(ctx context.Context, dir, stage string) (*Project, error) 
 		}
 		m[rel] = &fstest.MapFile{Data: []byte(res.Code)}
 		for _, p := range res.Providers {
-			refs = append(refs, ref{rel, p})
+			calls = append(calls, call{rel, p})
 		}
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	m["__entry.js"] = &fstest.MapFile{Data: []byte(`import * as ns from "./` + EntryFile + `"; __steierOutputs(ns);`)}
-	proj := &Project{Dir: dir, Stage: stage, FS: m, Providers: provider.NewRegistry(), names: map[string]string{}}
-	opened := map[provider.Source]provider.Provider{}
-	for _, r := range refs {
-		src, err := stageSource(r.file, r.ProviderRef, stage)
-		if err != nil {
-			return nil, err
-		}
-		if src.Remote() {
-			return nil, provider.Errorf("E_PROVIDER_UNLOCKED", "%s: %s has no pin: run steier lock", r.At, src)
-		}
-		pdir := filepath.Join(dir, filepath.FromSlash(src.Dir))
-		p, ok := opened[src]
-		if !ok {
-			if p, err = e.Open(pdir); err != nil {
-				return nil, provider.Errorf("E_PROVIDER_LOAD", "%s: provider %s: %v", r.At, src, err)
-			}
-			opened[src] = p
-		}
-		if err := proj.Providers.Register(p, pdir, provider.LocalOrigin(src.Dir)); err != nil {
-			return nil, fmt.Errorf("%s: %w", r.At, err)
-		}
-		proj.names[r.At] = p.Schema().Name
-	}
-	if proj.Schema, err = json.Marshal(proj.Providers.Schemas()); err != nil {
-		return nil, err
-	}
-	proj.Digest = digest(proj.Providers)
-	return proj, nil
+	return m, calls, nil
 }
 
 // stageSource parses every source a call may name, so a mistake in one
 // stage's source shows in every stage, and returns the one it names in
 // stage.
-func stageSource(file string, r rewrite.ProviderRef, stage string) (provider.Source, error) {
-	for _, v := range r.Source.Values() {
-		if _, err := provider.ParseSource(v, file); err != nil {
-			return provider.Source{}, fmt.Errorf("%s: %w", r.At, err)
+func stageSource(c call, stage string) (provider.Source, error) {
+	for _, v := range c.Source.Values() {
+		if _, err := provider.ParseSource(v, c.file); err != nil {
+			return provider.Source{}, fmt.Errorf("%s: %w", c.At, err)
 		}
 	}
-	return provider.ParseSource(r.Source.In(stage), file)
+	return provider.ParseSource(c.Source.In(stage), c.file)
 }
 
 // SchemaFile marks a provider folder.
 const SchemaFile = "schema.json"
 
+// digest covers each provider's origin, pin included, and the files of its
+// folder, so a saved plan goes stale when either changes.
 func digest(reg *provider.Registry) string {
 	h := sha256.New()
 	for _, name := range reg.Names() {
-		root := reg.Dir(name)
-		fmt.Fprintf(h, "provider %s\x00", name)
-		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
-				return nil
-			}
-			b, err := os.ReadFile(path)
-			if err != nil {
-				return nil
-			}
-			rel, _ := filepath.Rel(root, path)
-			fmt.Fprintf(h, "%s\x00%d\x00", filepath.ToSlash(rel), len(b))
-			h.Write(b)
-			return nil
-		})
+		sum, err := pin.Digest(reg.Dir(name))
+		if err != nil {
+			sum = "unreadable: " + err.Error()
+		}
+		fmt.Fprintf(h, "provider %s\x00%s\x00%s\x00", name, reg.Origin(name).Key(), sum)
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
