@@ -356,8 +356,7 @@
       renamed.set(from, key);
       const old = STATE[from];
       if (row && old) fail("E_RENAME", `${key} says it was renamed from ${from}, but both have a row. Take renamedFrom off, and apply deletes the old one as the program no longer declares it`);
-      if (!row && !old) fail("E_RENAME", `${key} says it was renamed from ${from}, but neither has a row. Check the old key, or take renamedFrom off to create it`);
-      if (!row) { row = old; moveFrom = from; }
+      if (!row && old) { row = old; moveFrom = from; }
     }
     const text = nativeStringify(sprops);
     const resolved = !text.includes('"$pending"');
