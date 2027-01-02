@@ -324,6 +324,7 @@ func (e *Engine) Load(ctx context.Context, dir, stage string) (*Project, error) 
 		origin provider.Origin
 	}
 	opened := map[provider.Source]loaded{}
+	first := map[string]string{} // where each provider name was first loaded
 	for _, c := range calls {
 		src, err := stageSource(c, stage)
 		if err != nil {
@@ -346,10 +347,14 @@ func (e *Engine) Load(ctx context.Context, dir, stage string) (*Project, error) 
 			}
 			opened[src] = l
 		}
+		name := l.p.Schema().Name
 		if err := proj.Providers.Register(l.p, l.dir, l.origin); err != nil {
-			return nil, fmt.Errorf("%s: %w", c.At, err)
+			return nil, fmt.Errorf("%s: %w. %s names the other", c.At, err, first[name])
 		}
-		proj.names[c.At] = l.p.Schema().Name
+		if _, ok := first[name]; !ok {
+			first[name] = c.At
+		}
+		proj.names[c.At] = name
 	}
 	if proj.Schema, err = json.Marshal(proj.Providers.Schemas()); err != nil {
 		return nil, err
