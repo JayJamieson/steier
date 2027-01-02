@@ -30,6 +30,7 @@ type session struct {
 	state  *state.State
 	runner *apply.Runner
 	rw     *rewrite.Rewriter
+	warn   io.Writer
 }
 
 // workspace opens the project, able to load the state store it names.
@@ -72,7 +73,7 @@ func (c *cli) open(ctx context.Context) (*session, error) {
 		Log:     c.log(),
 	}
 	eng := &engine.Engine{Rewriter: rw, Open: jsdriver.Load, Env: env}
-	return &session{ws: ws, stage: stage, state: st, rw: rw, runner: &apply.Runner{Engine: eng, State: st}}, nil
+	return &session{ws: ws, stage: stage, state: st, rw: rw, runner: &apply.Runner{Engine: eng, State: st}, warn: c.stderr}, nil
 }
 
 func (s *session) close() { s.rw.Close() }
@@ -117,6 +118,10 @@ func (s *session) lock(ctx context.Context) (*state.Lock, error) {
 	l, err := s.stage.Lock(ctx, s.state)
 	if err != nil {
 		return nil, err
+	}
+	if p := l.Replaced; p != nil {
+		fmt.Fprintf(s.warn, "took over the stage lock of %s, whose lease expired at %s. A change it made and did not record is adopted by its tag.\n",
+			p, p.Expires.Format(time.RFC3339))
 	}
 	s.runner.Lock = l
 	return l, nil
@@ -451,10 +456,11 @@ func cmdStatus(ctx context.Context, c *cli, args []string) int {
 			drifted++
 		}
 	}
-	locked, err := stage.Locked(ctx)
+	holder, err := stage.Holder(ctx)
 	if err != nil {
 		return c.errorf("%v", err)
 	}
+	locked := holder != nil && holder.Live(time.Now())
 	var next []string
 	switch {
 	case locked:
@@ -470,10 +476,13 @@ func cmdStatus(ctx context.Context, c *cli, args []string) int {
 	}
 	if c.json {
 		writeJSON(c.stdout, map[string]any{"project": ws.Project.Name, "stage": stage.Name, "stages": ws.Project.Stages,
-			"resources": resources, "locked": locked, "next": next})
+			"resources": resources, "locked": locked, "lock": holder, "next": next})
 		return 0
 	}
 	fmt.Fprintf(c.stdout, "project %s, stage %s (stages: %s)\n", ws.Project.Name, stage.Name, strings.Join(ws.Project.Stages, ", "))
+	if holder != nil {
+		fmt.Fprintf(c.stdout, "%s\n", lockLine(holder, locked))
+	}
 	fmt.Fprintf(c.stdout, "%d resource(s)\n", len(resources))
 	for _, r := range resources {
 		mark := ""
@@ -487,6 +496,22 @@ func cmdStatus(ctx context.Context, c *cli, args []string) int {
 		fmt.Fprintf(c.stdout, "  %s\n", n)
 	}
 	return 0
+}
+
+// lockLine describes who holds the stage lock, and until when.
+func lockLine(l *state.Lease, live bool) string {
+	line := fmt.Sprintf("locked by %s since %s", l, l.Acquired.Format(time.RFC3339))
+	switch {
+	case l.Expires.IsZero():
+	case live:
+		line += ", lease until " + l.Expires.Format(time.RFC3339)
+	default:
+		line = fmt.Sprintf("not locked: the lease of %s expired at %s, and the next run takes it over", l, l.Expires.Format(time.RFC3339))
+	}
+	if l.Abort && live {
+		line += ", asked to abort"
+	}
+	return line
 }
 
 // cmdSchema lists the providers the program names. It finds them the way
