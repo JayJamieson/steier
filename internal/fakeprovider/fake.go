@@ -55,6 +55,7 @@ var schema = provider.Schema{
 				{Name: "dbUrl", Type: provider.String, Secret: true, WriteOnly: true},
 				{Name: "config", Type: provider.String},
 				{Name: "size", Type: provider.Number},
+				{Name: "policy", Type: provider.Any},
 			},
 			Outputs: provider.Fields{
 				{Name: "arn", Type: provider.String},
@@ -63,8 +64,8 @@ var schema = provider.Schema{
 		},
 		"dns.Record": {
 			Props: provider.Fields{
-				{Name: "name", Type: provider.String},
-				{Name: "value", Type: provider.String},
+				{Name: "name", Type: provider.String, Required: true},
+				{Name: "value", Type: provider.String, Required: true},
 			},
 			Outputs: provider.Fields{
 				{Name: "fqdn", Type: provider.String},

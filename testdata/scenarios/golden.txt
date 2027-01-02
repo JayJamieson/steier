@@ -468,16 +468,41 @@
    expect: E_UNKNOWN_TYPE at line 3: a type called without its service. The fix names the call. 
       E_UNKNOWN_TYPE at steier.js:3: fake has no type, read or component Bucket. A type is called as fake.<service>.<Type>(...)
         fix: call it as fake.s3.Bucket(...)
-== 77-syntax
+== 77-missing-prop
+   expect: E_MISSING_PROP at line 4, the declaration's first line, naming the required prop value. 
+      create  fake.s3.Bucket:assets props={"name":"assets"}  (steier.js:3)
+      E_MISSING_PROP at steier.js:4: fake.dns.Record needs the prop value
+        fix: add value
+== 78-prop-type
+   expect: E_PROP_TYPE at line 3: versioning takes true or false, not a string. 
+      E_PROP_TYPE at steier.js:3: fake.s3.Bucket.versioning takes true or false, and it is given a string
+        fix: pass true or false
+== 79-prop-type-template
+   expect: E_PROP_TYPE at line 5. A template around a pending number is still a string, so it cannot be size. 
+      create  fake.s3.Bucket:assets props={"name":"assets"}  (steier.js:3)
+      E_PROP_TYPE at steier.js:5: fake.lambda.Function.size takes a number, and it is given a string
+        fix: pass a number. A template or a + with text makes a string, also around a value known after apply
+== 80-prop-type-output
+   expect: E_PROP_TYPE at line 4. The schema says arn is a string, so it is known not to fit size before apply. 
+      create  fake.s3.Bucket:assets props={"name":"assets"}  (steier.js:3)
+      E_PROP_TYPE at steier.js:4: fake.lambda.Function.size takes a number, and it is given fake.s3.Bucket:assets.arn, a string known after apply
+        fix: pass a number
+== 81-prop-type-pending-fits
+   expect: a complete plan. Outputs known after apply fit props of their schema's type, an object output fits a map, and a secret handle fits a string. 
+      create  fake.s3.Bucket:assets props={"name":"assets","tags":["a"],"versioning":true}  (steier.js:3)
+      create  fake.lambda.Function:fn deps=fake.s3.Bucket:assets props={"code":{"$pending":"fake.s3.Bucket:assets.endpoint.host"},"size":{"$pending":"fake.s3.Bucket:assets.endpoint.port"},"env":{"$pending":"fake.s3.Bucket:assets.endpoint"},"bucket":{"$pending":"fake.s3.Bucket:assets.tags[0]"},"dbUrl":{"$secret":"secret:db"}}  (steier.js:4)
+      create  fake.s3.Bucket:copy deps=fake.s3.Bucket:assets props={"name":"copy","tags":{"$pending":"fake.s3.Bucket:assets.tags"}}  (steier.js:5)
+      complete, outputs={"outputs":{},"deps":[]}
+== 82-syntax
    expect: LOAD ERROR E_SYNTAX at steier.js:5, the line the parser meets after the call missing its ). 
    LOAD ERROR E_SYNTAX at steier.js:5: steier.js:5:1: Unexpected token
-== 78-component-syntax
+== 83-component-syntax
    expect: LOAD ERROR E_SYNTAX at site/components.js:2, the line of a provider's components that does not parse. 
    LOAD ERROR E_SYNTAX at site/components.js:2: site/components.js:2:49: Unexpected token
-== 79-import
+== 84-import
    expect: LOAD ERROR E_IMPORT at steier.js:4: the project has no network.js. 
    LOAD ERROR E_IMPORT at steier.js:4: steier.js:4:1: ./network.js is not a module of the program: the project has no network.js, outside hidden folders, out and node_modules
-== 80-program
+== 85-program
    expect: E_PROGRAM at steier.js:6: regions is not defined. The bucket declared before it is planned. 
       create  fake.s3.Bucket:assets props={}  (steier.js:4)
       create  fake.lambda.Function:api deps=fake.s3.Bucket:assets props={"bucket":{"$pending":"fake.s3.Bucket:assets.arn"}}  (steier.js:5)

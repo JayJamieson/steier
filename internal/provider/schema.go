@@ -155,7 +155,13 @@ const (
 	List    Kind = "list"
 	Map     Kind = "map"
 	Object  Kind = "object"
+	// Any (props, config, read arguments) takes any JSON value. An output
+	// has a kind the planner can reason on, so it is never Any.
+	Any Kind = "any"
 )
+
+// kinds are the types a field may have.
+var kinds = []Kind{String, Number, Boolean, List, Map, Object, Any}
 
 // Field describes one prop, output, config key or read argument. The flags
 // other than Type apply only where their comment says.
@@ -169,9 +175,10 @@ type Field struct {
 	// SecretOK (props): the prop may hold a secret handle, alone or joined
 	// with text. Decode it into Text. Any other prop refuses one.
 	SecretOK bool `json:"secretOk,omitempty"`
-	// Required (config): a type or read of an instance whose config lacks
-	// the field is E_PROVIDER_NEEDS_CONFIG. The instance's components still
-	// work without it.
+	// Required (config, props): a type or read of an instance whose config
+	// lacks the field is E_PROVIDER_NEEDS_CONFIG, and the instance's
+	// components still work without it. A declaration without the prop is
+	// E_MISSING_PROP.
 	Required bool `json:"required,omitempty"`
 	// WriteOnly (props): the platform takes the prop and never gives it
 	// back, so an import cannot report it. An adoption takes the
@@ -267,11 +274,43 @@ var (
 	codeName  = regexp.MustCompile(`^E_[A-Z0-9_]+$`)
 )
 
+// checkKind reports a field, or an element or member it describes, whose
+// type is not one of the kinds. An element or a member, which only an
+// output describes, is not any either.
+func checkKind(where string, f Field) error {
+	if !slices.Contains(kinds, f.Type) {
+		return fmt.Errorf("schema: %s has type %q, which is none of string, number, boolean, list, map, object and any", where, f.Type)
+	}
+	if f.Of != nil && f.Of.Type == Any {
+		return fmt.Errorf("schema: %s[] is any, which an output cannot be: the planner reasons on an output's type", where)
+	}
+	for _, m := range f.Fields {
+		if m.Type == Any {
+			return fmt.Errorf("schema: %s.%s is any, which an output cannot be: the planner reasons on an output's type", where, m.Name)
+		}
+	}
+	if f.Of != nil && f.Of.Type != "" {
+		if err := checkKind(where+"[]", *f.Of); err != nil {
+			return err
+		}
+	}
+	for _, m := range f.Fields {
+		if m.Type == "" {
+			continue
+		}
+		if err := checkKind(where+"."+m.Name, m); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Check reports the first problem with the schema: a name that is not a
-// lowercase identifier, a field with no type, an echo that names no string
+// lowercase identifier, a field with no type or one of no kind, an echo that names no string
 // prop, a timeout that is not a duration, a transient code that is not an
 // E_ code, writeOnly on a field that is not a prop, required on a field
-// that is not config, or config on a provider with no types and no reads.
+// that is neither config nor a prop, or config on a provider with no types
+// and no reads.
 func (s Schema) Check() error {
 	if !validName.MatchString(s.Name) {
 		return fmt.Errorf("schema: name %q must be a lowercase identifier, such as \"slicer\"", s.Name)
@@ -284,11 +323,17 @@ func (s Schema) Check() error {
 			if f.Type == "" {
 				return fmt.Errorf("schema: %s.%s has no type", where, f.Name)
 			}
+			if err := checkKind(where+"."+f.Name, f); err != nil {
+				return err
+			}
+			if f.Type == Any && strings.HasSuffix(where, ".outputs") {
+				return fmt.Errorf("schema: %s.%s is any, which an output cannot be: the planner reasons on an output's type", where, f.Name)
+			}
 			if f.WriteOnly && !strings.HasSuffix(where, ".props") {
 				return fmt.Errorf("schema: %s.%s is writeOnly, which only a prop can be", where, f.Name)
 			}
-			if f.Required && where != "config" {
-				return fmt.Errorf("schema: %s.%s is required, which only a config field can be", where, f.Name)
+			if f.Required && where != "config" && !strings.HasSuffix(where, ".props") {
+				return fmt.Errorf("schema: %s.%s is required, which only a config field or a prop can be", where, f.Name)
 			}
 		}
 		return nil
