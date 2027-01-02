@@ -166,6 +166,9 @@
     return null;
   }
 
+  // fieldsOf is the fields of a pending object the schema describes.
+  const fieldsOf = (info) => (info.kind === "pending" && info.type?.type === "object" && info.type.fields ? info.type.fields : undefined);
+
   function handler(info) {
     return {
       get(t, k) {
@@ -198,6 +201,10 @@
       },
       ownKeys() {
         if (info.kind === "known" && isObj(info.value)) return Reflect.ownKeys(info.value).filter((k) => k !== "length" || !Array.isArray(info.value));
+        // An object whose schema names its fields has those keys, so a
+        // spread of it flows, field by field.
+        const f = fieldsOf(info);
+        if (f) return Object.keys(f);
         return cutPlain(info, "its keys or a spread of it");
       },
       getOwnPropertyDescriptor(t, k) {
@@ -205,6 +212,8 @@
           if (!Object.hasOwn(info.value, k)) return undefined;
           return { value: wrapKnown(info.value[k], info.from), enumerable: true, configurable: true, writable: true };
         }
+        const f = fieldsOf(info);
+        if (f) return Object.hasOwn(f, k) ? { value: make(childOf(info, k)), enumerable: true, configurable: true, writable: true } : undefined;
         return cutPlain(info, "its keys");
       },
       set() { fail("E_PROGRAM", "a value from a resource is read-only"); },
@@ -792,6 +801,20 @@
     } }[name] });
   }
   for (const m of ["includes", "indexOf", "lastIndexOf"]) guard(Array.prototype, m, `Array.${m} compares it by identity`);
+  // join of a list with a pending part is text that keeps it, as a
+  // template does.
+  const nativeJoin = Array.prototype.join;
+  Object.defineProperty(Array.prototype, "join", { writable: true, configurable: true, value: { join(sep) {
+    if (!Array.isArray(this) || !this.some(lab)) return nativeJoin.call(this, unwrapDeep(sep));
+    const si = lab(sep);
+    if (si && si.kind !== "known") cutPlain(si, "a join by it");
+    const s = sep === undefined ? "," : String(unwrapDeep(sep));
+    const list = [];
+    this.forEach((x, n) => { if (n) list.push(s); if (x !== null && x !== undefined) list.push(lab(x) ? x : nativeJoin.call([x])); });
+    return join(list);
+  } }.join });
+  // String(list) stays text, so a pending part in it is a plain cut there.
+  Object.defineProperty(Array.prototype, "toString", { writable: true, configurable: true, value: { toString() { return nativeJoin.call(this); } }.toString });
   for (const m of ["has", "add", "delete"]) guard(Set.prototype, m, `Set.${m} compares it by identity`);
   for (const m of ["get", "set", "has", "delete"]) guard(Map.prototype, m, `Map.${m} compares it by identity`);
   guard(Object, "is", "Object.is compares it by identity");
