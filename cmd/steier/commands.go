@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -633,6 +634,8 @@ func cmdSchema(ctx context.Context, c *cli, args []string) int {
 			Dir    string   `json:"dir"`
 			Types  []string `json:"types"`
 			Reads  []string `json:"reads"`
+			// Components are what the provider's components.js exports.
+			Components []string `json:"components"`
 		}
 		out := []entry{}
 		for _, name := range reg.Names() {
@@ -655,6 +658,10 @@ func cmdSchema(ctx context.Context, c *cli, args []string) int {
 			}
 			sort.Strings(e.Types)
 			sort.Strings(e.Reads)
+			e.Components = []string{}
+			for _, n := range proj.Components[name].Names {
+				e.Components = append(e.Components, name+"."+n)
+			}
 			out = append(out, e)
 		}
 		if c.json {
@@ -676,6 +683,9 @@ func cmdSchema(ctx context.Context, c *cli, args []string) int {
 			for _, r := range e.Reads {
 				fmt.Fprintf(c.stdout, "  read  %s\n", r)
 			}
+			for _, n := range e.Components {
+				fmt.Fprintf(c.stdout, "  component  %s\n", n)
+			}
 		}
 		return 0
 	}
@@ -685,14 +695,20 @@ func cmdSchema(ctx context.Context, c *cli, args []string) int {
 		return c.errorf("the program names no provider %s. It names: %s", name, strings.Join(reg.Names(), ", "))
 	}
 	sc := p.Schema()
-	var v any = sc
+	comps := proj.Components[name]
+	var v any = struct {
+		provider.Schema
+		Components []string `json:"components,omitempty"`
+	}{sc, comps.Names}
 	if rest != "" {
 		if t, ok := sc.Types[rest]; ok {
 			v = t
 		} else if r, ok := sc.Reads[rest]; ok {
 			v = r
+		} else if slices.Contains(comps.Names, rest) {
+			v = map[string]string{"component": args[0], "file": comps.File}
 		} else {
-			return c.errorf("provider %s has no type or read %s", name, rest)
+			return c.errorf("provider %s has no type, read or component %s", name, rest)
 		}
 	}
 	writeJSON(c.stdout, v)
