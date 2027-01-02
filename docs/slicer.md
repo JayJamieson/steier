@@ -194,5 +194,6 @@ A name with no group fails the read with `E_NOT_FOUND`, and the message lists th
 - Every VM prop replaces the VM. There is no way to resize a VM in place.
 - `cpus`, `ramGb` and `userdata` are not read back, so a change to them outside steier is not drift.
 - Only a VM can be adopted. `adopt` finds a VM by hostname alone, so it also finds a VM another stack or stage made.
-- Slicer reuses hostnames. A VM that was deleted outside steier may come back as another VM's hostname, and steier finds it by tag, not by name.
+- Slicer reuses hostnames, so a VM deleted outside steier may have its hostname given to a new VM. `refresh` and a VM update look for the VM's tag first. With no VM tagged, they take the VM at the recorded hostname, unless another resource of the same stage tagged it. So a VM made by hand, or by another stage or project, at that hostname counts as the deleted VM, and `refresh` reports it clean.
+- A VM delete checks no tag. `steier destroy`, a VM that leaves the program, and the delete half of a VM replace delete the VM that has the recorded hostname now, whoever made it. That includes a VM another resource of the same stage made, even after `refresh` reported the row gone. After a VM is deleted outside steier, run `steier refresh --write` before any of these, and check which VM now has the hostname. `refresh --write` drops the row when no VM has the hostname, or when another resource of the stage tagged the VM that has it. It keeps the row for any other VM.
 - An Exec never drifts, and a Download does not check the file it wrote.
