@@ -199,6 +199,9 @@ func writePlan(b *strings.Builder, pl *Plan, indent string) {
 		fmt.Fprintf(b, "%s      ERROR %v\n", indent, msg)
 	case p.Stop != nil && p.Stop.Kind == StopError:
 		fmt.Fprintf(b, "%s      %s at %s: %s\n", indent, p.Stop.Code, p.Stop.At, p.Stop.Message)
+		if p.Stop.Fix != "" {
+			fmt.Fprintf(b, "%s        fix: %s\n", indent, p.Stop.Fix)
+		}
 	case p.Stop != nil && p.Stop.Kind == StopPlain:
 		fmt.Fprintf(b, "%s      PLAIN CUT at %s: %s (on %s)\n", indent, p.Stop.At, p.Stop.Why, strings.Join(p.Stop.Refs, ","))
 	case p.Stop != nil:

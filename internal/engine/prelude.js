@@ -49,7 +49,27 @@
     }
     return "?";
   }
-  const fail = (code, message, at) => __fail(nativeStringify({ code, message, at: at ?? where() }));
+  // fail ends the pass at a rule the program broke. fix is the next step,
+  // when this site knows one better than the code's own.
+  const fail = (code, message, at, fix) => __fail(nativeStringify({ code, message, at: at ?? where(), fix }));
+  // nearest is the name of names closest to name by edit distance, if one
+  // is close enough to be a misspelling of it.
+  function nearest(name, names) {
+    const dist = (a, b) => {
+      let row = Array.from({ length: b.length + 1 }, (_, j) => j);
+      for (let i = 1; i <= a.length; i++) {
+        const next = [i];
+        for (let j = 1; j <= b.length; j++) next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1].toLowerCase() === b[j - 1].toLowerCase() ? 0 : 1));
+        row = next;
+      }
+      return row[b.length];
+    };
+    let best, bestD = Math.max(2, Math.floor(String(name).length / 3)) + 1;
+    for (const n of names) { const d = dist(String(name), n); if (d < bestD) { best = n; bestD = d; } }
+    return best;
+  }
+  // useName is the fix that names the nearest of names to name.
+  const useName = (name, names, what) => { const n = nearest(name, names); return n === undefined ? undefined : `use ${n}, the ${what} nearest ${name}`; };
   const refsOf = (i) => (i.kind === "join" ? i.parts.filter((p) => p.kind).map((p) => p.ref ?? "known") : i.kind === "question" ? i.refs : [i.ref ?? i.key]);
   function cutPlain(i, why, at) {
     if (i.secret || i.kind === "secret") fail("E_SECRET_OP", `${why} on a secret handle`, at);
@@ -524,7 +544,7 @@
     props = props ?? {};
     for (const k of Object.keys(props)) {
       const ps = schema.props[k];
-      if (!ps) fail("E_UNKNOWN_PROP", `${type} has no prop ${k}. It has ${Object.keys(schema.props).join(", ")}`);
+      if (!ps) fail("E_UNKNOWN_PROP", `${type} has no prop ${k}. It has ${Object.keys(schema.props).join(", ")}`, undefined, useName(k, Object.keys(schema.props), "prop"));
       const sec = hasSecret(props[k]);
       if (ps.secret && !sec && props[k] !== undefined) fail("E_SECRET_LITERAL", `${type}.${k} takes a secret handle, not a literal`);
       if (!ps.secret && !ps.secretOk && sec) fail("E_SECRET_LEAK", `${type}.${k} is not a secret prop`);
@@ -598,7 +618,7 @@
         const os = schema.outputs[k];
         if (!os) {
           const names = Object.keys(schema.outputs);
-          fail("E_NO_SUCH_ATTR", `${type} has no output ${k}. It has ${names.join(", ")}`);
+          fail("E_NO_SUCH_ATTR", `${type} has no output ${k}. It has ${names.join(", ")}`, undefined, useName(k, names, "output"));
         }
         if (!(k in cache)) {
           let v;
@@ -631,7 +651,7 @@
     };
     for (const k of Object.keys(inst.config)) {
       const f = fields[k];
-      if (!f) fail("E_UNKNOWN_PROP", `provider ${name} has no config ${k}. It has ${Object.keys(fields).join(", ") || "none"}`);
+      if (!f) fail("E_UNKNOWN_PROP", `provider ${name} has no config ${k}. It has ${Object.keys(fields).join(", ") || "none"}`, undefined, useName(k, Object.keys(fields), "config key"));
       const sec = hasSecret(inst.config[k]);
       if (f.secret && !sec && inst.config[k] !== undefined) fail("E_SECRET_LITERAL", `config ${k} of provider ${name} takes a secret handle, not a literal`);
       if (!f.secret && !f.secretOk && sec) fail("E_SECRET_LEAK", `config ${k} of provider ${name} is not a secret field`);
@@ -645,7 +665,10 @@
         return new Proxy(function () {}, {
           apply() {
             const has = Object.keys(comps ?? {});
-            fail("E_UNKNOWN_TYPE", `${name} has no type, read or component ${svc}. A type is called as ${name}.<service>.<Type>(...)${has.length ? `, and its components are ${has.join(", ")}` : ""}`);
+            // A type called without its service is the likeliest slip.
+            const full = [...Object.keys(sc.types ?? {}), ...Object.keys(sc.reads ?? {})].find((t) => t.endsWith(`.${svc}`));
+            fail("E_UNKNOWN_TYPE", `${name} has no type, read or component ${svc}. A type is called as ${name}.<service>.<Type>(...)${has.length ? `, and its components are ${has.join(", ")}` : ""}`, undefined,
+              full ? `call it as ${name}.${full}(...)` : useName(svc, has, "component"));
           },
           get(t2, typeName) {
             if (typeof typeName === "symbol") return undefined;
@@ -666,7 +689,9 @@
               }
               __cut(nativeStringify({ kind: "read", at: where(), read: { type: full, provider: name, config: sconfig, args: sargs, key: rk } }));
             };
-            fail("E_UNKNOWN_TYPE", `${name} has no ${svc}.${typeName}`);
+            const all = [...Object.keys(sc.types ?? {}), ...Object.keys(sc.reads ?? {})];
+            const near = nearest(`${svc}.${typeName}`, all);
+            fail("E_UNKNOWN_TYPE", `${name} has no ${svc}.${typeName}`, undefined, near ? `call ${name}.${near}(...)` : undefined);
           },
         });
       },
@@ -737,7 +762,7 @@
     const use = (k) => __use(nativeStringify({ stack: key, output: k }));
     const cache = Object.create(null);
     function value(k) {
-      if (!Object.hasOwn(out, k)) fail("E_OUTPUT_MISSING", `${key} has no output ${k}. ${names.length ? `It has ${names.join(", ")}` : "It exports none"}`);
+      if (!Object.hasOwn(out, k)) fail("E_OUTPUT_MISSING", `${key} has no output ${k}. ${names.length ? `It has ${names.join(", ")}` : "It exports none"}`, undefined, useName(k, names, "output"));
       if (nativeStringify(out[k]).includes('"$secret"')) {
         fail("E_SECRET_OUTPUT", `output ${k} of ${key} holds a secret handle, and steier does not pass secrets between stacks. Set the secret in this stack too, and use steier.secret`);
       }

@@ -91,6 +91,7 @@
    expect: E_NO_SUCH_ATTR at line 4, even though the value is never used. 
       create  fake.s3.Bucket:assets props={}  (steier.js:3)
       E_NO_SUCH_ATTR at steier.js:4: fake.s3.Bucket has no output arnn. It has arn, name, region, port, tags, endpoint
+        fix: use arn, the output nearest arnn
 == 17-imports
    expect: the helper in lib.js is rewritten too: PLAIN CUT inside lib.js line 3 (toUpperCase on a pending value). 
       create  fake.s3.Bucket:assets props={}  (steier.js:4)
@@ -459,3 +460,11 @@
           create  fake.lambda.Function:api props={}  (steier.js:4)
           create  fake.dns.Record:rec props={"name":"n","value":"v"}  (steier.js:5)
           PLAIN CUT at steier.js:8:11: a decision past 4 combinations of assumptions (truthy:fake.dns.Record:rec.fqdn) (on fake.dns.Record:rec.fqdn)
+== 75-fix-nearest-prop
+   expect: E_UNKNOWN_PROP at line 3, and its fix names the prop nearest the misspelt one. 
+      E_UNKNOWN_PROP at steier.js:3: fake.s3.Bucket has no prop nmae. It has name, versioning, tags, location
+        fix: use name, the prop nearest nmae
+== 76-fix-service
+   expect: E_UNKNOWN_TYPE at line 3: a type called without its service. The fix names the call. 
+      E_UNKNOWN_TYPE at steier.js:3: fake has no type, read or component Bucket. A type is called as fake.<service>.<Type>(...)
+        fix: call it as fake.s3.Bucket(...)
