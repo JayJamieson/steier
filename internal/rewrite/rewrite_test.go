@@ -102,3 +102,51 @@ const b = steier.provider(local, {})
 		}
 	}
 }
+
+func TestImportsAndExports(t *testing.T) {
+	leakcheck.Check(t)
+	ctx := context.Background()
+	r, err := New(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.Close() })
+
+	src := `import { a } from "./lib/a.js"
+export { b as c, d } from "../b.js"
+export * from "./all.js"
+export * as ns from "./ns.js"
+export function Site(id, args, self) {}
+export const x = 1, { y, z: [w] } = {}
+export class K {}
+export default 1
+const e = 2
+export { e as "quoted" }
+import(name)
+import("./lazy.js")
+`
+	res, err := r.Rewrite(ctx, src, "providers/site/components.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var specs []string
+	for _, i := range res.Imports {
+		s := i.Spec
+		if i.Dynamic {
+			s = "import(" + s + ")"
+		}
+		specs = append(specs, s)
+	}
+	if got, want := strings.Join(specs, " "), "./lib/a.js ../b.js ./all.js ./ns.js import() import(./lazy.js)"; got != want {
+		t.Errorf("imports = %s, want %s", got, want)
+	}
+	if res.Imports[1].At != "providers/site/components.js:2:1" {
+		t.Errorf("the second import is at %s", res.Imports[1].At)
+	}
+	if got, want := strings.Join(res.Exports, " "), "c d ns Site x y w K default quoted"; got != want {
+		t.Errorf("exports = %s, want %s", got, want)
+	}
+	if len(res.ExportAll) != 1 || res.ExportAll[0] != "./all.js" {
+		t.Errorf("exportAll = %v", res.ExportAll)
+	}
+}
