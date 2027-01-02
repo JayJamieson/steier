@@ -55,6 +55,7 @@ var schema = provider.Schema{
 				{Name: "dbUrl", Type: provider.String, Secret: true, WriteOnly: true},
 				{Name: "config", Type: provider.String},
 				{Name: "size", Type: provider.Number},
+				{Name: "policy", Type: provider.Any},
 			},
 			Outputs: provider.Fields{
 				{Name: "arn", Type: provider.String},

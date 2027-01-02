@@ -155,10 +155,13 @@ const (
 	List    Kind = "list"
 	Map     Kind = "map"
 	Object  Kind = "object"
+	// Any (props, config, read arguments) takes any JSON value. An output
+	// has a kind the planner can reason on, so it is never Any.
+	Any Kind = "any"
 )
 
 // kinds are the types a field may have.
-var kinds = []Kind{String, Number, Boolean, List, Map, Object}
+var kinds = []Kind{String, Number, Boolean, List, Map, Object, Any}
 
 // Field describes one prop, output, config key or read argument. The flags
 // other than Type apply only where their comment says.
@@ -272,10 +275,19 @@ var (
 )
 
 // checkKind reports a field, or an element or member it describes, whose
-// type is not one of the kinds.
+// type is not one of the kinds. An element or a member, which only an
+// output describes, is not any either.
 func checkKind(where string, f Field) error {
 	if !slices.Contains(kinds, f.Type) {
-		return fmt.Errorf("schema: %s has type %q, which is none of string, number, boolean, list, map and object", where, f.Type)
+		return fmt.Errorf("schema: %s has type %q, which is none of string, number, boolean, list, map, object and any", where, f.Type)
+	}
+	if f.Of != nil && f.Of.Type == Any {
+		return fmt.Errorf("schema: %s[] is any, which an output cannot be: the planner reasons on an output's type", where)
+	}
+	for _, m := range f.Fields {
+		if m.Type == Any {
+			return fmt.Errorf("schema: %s.%s is any, which an output cannot be: the planner reasons on an output's type", where, m.Name)
+		}
 	}
 	if f.Of != nil && f.Of.Type != "" {
 		if err := checkKind(where+"[]", *f.Of); err != nil {
@@ -313,6 +325,9 @@ func (s Schema) Check() error {
 			}
 			if err := checkKind(where+"."+f.Name, f); err != nil {
 				return err
+			}
+			if f.Type == Any && strings.HasSuffix(where, ".outputs") {
+				return fmt.Errorf("schema: %s.%s is any, which an output cannot be: the planner reasons on an output's type", where, f.Name)
 			}
 			if f.WriteOnly && !strings.HasSuffix(where, ".props") {
 				return fmt.Errorf("schema: %s.%s is writeOnly, which only a prop can be", where, f.Name)

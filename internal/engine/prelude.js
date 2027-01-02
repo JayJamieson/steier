@@ -550,7 +550,7 @@
   }
   // A map and an object are both a JSON object.
   const objectKinds = ["map", "object"];
-  const fits = (want, got) => got === undefined || got === want || (objectKinds.includes(want) && objectKinds.includes(got));
+  const fits = (want, got) => want === "any" || got === undefined || got === want || (objectKinds.includes(want) && objectKinds.includes(got));
   const described = { string: "a string", number: "a number", boolean: "true or false", list: "a list", map: "an object", object: "an object" };
   const givenAs = { ...described, null: "null", function: "a function", symbol: "a symbol", bigint: "a bigint" };
   // checkType ends the pass when the prop k of type is given a value known
