@@ -473,3 +473,39 @@ notes.note.Note("welcome", { title: "Welcome", body: "hello" })
 		}
 	}
 }
+
+// TestResourceOptions runs protect, retain and renamedFrom through the CLI:
+// the plan's new actions, destroy and stage rm refusing a protected VM.
+func TestResourceOptions(t *testing.T) {
+	fake := slicertest.Start(t, slicerToken)
+	e := &e2e{t: t, bin: buildSteier(t), dir: filepath.Join(t.TempDir(), "web"), journals: t.TempDir(),
+		env: []string{"STEIER_SECRET_SLICER_TOKEN=" + slicerToken}}
+	e.want(0, []string{"init"}, "initialized project web")
+	copySlicer(t, filepath.Join(e.dir, "providers", "slicer"))
+	head := `const slicer = steier.provider("./providers/slicer", { url: "` + fake.Socket + `", token: steier.secret("slicer_token") })
+`
+	e.write("steier.js", head+`slicer.vm.VM("db", { cpus: 1, ramGb: 1 }, { protect: true })
+slicer.vm.VM("cache", { cpus: 1, ramGb: 1 }, { retain: true })
+`)
+	e.want(0, []string{"apply", "--yes"}, "converged")
+
+	e.want(1, []string{"destroy", "--yes"}, "E_PROTECTED: slicer.vm.VM:db is protected")
+	e.want(1, []string{"stage", "rm", "dev"}, "E_PROTECTED: stage dev holds 2 resource(s)")
+	e.write("steier.js", head+`slicer.vm.VM("cache", { cpus: 1, ramGb: 1 }, { retain: true })
+`)
+	e.want(1, []string{"plan"}, "E_PROTECTED: slicer.vm.VM:db is protected, and the program no longer declares it")
+
+	e.write("steier.js", head+`slicer.vm.VM("db", { cpus: 1, ramGb: 1 })
+slicer.vm.VM("store", { cpus: 1, ramGb: 1 }, { retain: true, renamedFrom: "slicer.vm.VM:cache" })
+`)
+	e.want(0, []string{"plan"}, "*   slicer.vm.VM:db", "protect false, retain false", ">   slicer.vm.VM:cache", "moves to slicer.vm.VM:store")
+	e.want(0, []string{"apply", "--yes"}, "*   slicer.vm.VM:db  done", ">   slicer.vm.VM:cache  moved to slicer.vm.VM:store")
+	e.want(0, []string{"apply", "--yes"}, "converged in 1 round(s)")
+
+	var store struct{ Physical string }
+	_ = json.Unmarshal(e.rows()["slicer.vm.VM:store"], &store)
+	r := e.want(0, []string{"destroy", "--yes"}, "-   slicer.vm.VM:db  done", "/   slicer.vm.VM:store  forgotten, left live as "+store.Physical, "destroyed")
+	if store.Physical == "" || len(e.rows()) != 0 {
+		t.Errorf("destroy left rows %v, or the store VM has no physical ID:\n%s", e.rows(), r.stdout)
+	}
+}
