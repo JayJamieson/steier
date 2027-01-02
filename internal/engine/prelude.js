@@ -566,6 +566,11 @@
     fail("E_PROP_TYPE", `${type}.${k} takes ${described[ps.type]}, and it is given ${given}`, undefined, fix);
   }
 
+  // echoable is whether a prop's value, as declared, is known at plan and
+  // holds no secret handle, so an output that echoes it is known too. A
+  // secretOk prop's handle stays out of the output.
+  const echoable = (v) => v !== undefined && v !== null && !/"\$(pending|secret|record|join)"/.test(nativeStringify(v));
+
   const declared = new Set();
   // renamed maps each renamedFrom key to the key that took it.
   const renamed = new Map();
@@ -666,7 +671,7 @@
         if (!(k in cache)) {
           let v;
           if (action === "same" || (action === "update" && os.stable)) v = wrapKnown(row.outputs[k], [key]);
-          else if (os.echo && typeof props[os.echo] === "string") v = wrapKnown(props[os.echo], [key]);
+          else if (os.echo && echoable(sprops[os.echo])) v = wrapKnown(sprops[os.echo], [key]);
           else v = make({ kind: "pending", root: key, ref: `${key}.${k}`, type: os });
           cache[k] = v;
         }

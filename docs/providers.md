@@ -72,7 +72,7 @@ The flags on a field are:
 | `secretOk` | props, config | The field may hold a secret handle, alone or joined with text. Any other field refuses one (`E_SECRET_LEAK`). |
 | `required` | config, props | A type or read of an instance whose config lacks the field is `E_PROVIDER_NEEDS_CONFIG`. The instance's components work without it. A declaration that leaves out the prop, or gives it `undefined`, is `E_MISSING_PROP`. |
 | `writeOnly` | props | The platform takes the prop and never gives it back, as a password. An adoption takes the program's value for it, and `import` leaves it out. |
-| `echo` | outputs | The output equals the named string prop, so the planner knows it before apply. |
+| `echo` | outputs | The output equals the named prop, which has the output's type and is not `secret`. The planner knows the output before apply when the program gives the prop a value known at plan with no secret handle in it, such as a list of strings. |
 | `stable` | outputs | An update leaves the output unchanged, so it stays known while its resource updates. |
 | `of` | list outputs | The element's field, so a program can index a list that is not known yet. |
 | `fields` | object outputs | The members, so a program can read a member of an object that is not known yet. |

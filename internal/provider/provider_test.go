@@ -190,3 +190,21 @@ func TestSchemaKinds(t *testing.T) {
 		}
 	}
 }
+
+func TestSchemaEcho(t *testing.T) {
+	ok := `{"name":"fake","types":{"a.B":{"props":{"s":{"type":"string"},"l":{"type":"list"},"m":{"type":"map"},"n":{"type":"number"},"t":{"type":"string","secretOk":true}},` +
+		`"outputs":{"s":{"type":"string","echo":"s"},"l":{"type":"list","of":{"type":"string"},"echo":"l"},"m":{"type":"object","echo":"m"},"n":{"type":"number","echo":"n"},"t":{"type":"string","echo":"t"}}}}}`
+	if _, err := ParseSchema([]byte(ok)); err != nil {
+		t.Errorf("an echo of a prop of each type: %v", err)
+	}
+	for bad, msg := range map[string]string{
+		`{"name":"fake","types":{"a.B":{"props":{},"outputs":{"x":{"type":"string","echo":"nope"}}}}}`:                                 "echoes nope, which is not a prop",
+		`{"name":"fake","types":{"a.B":{"props":{"p":{"type":"list"}},"outputs":{"x":{"type":"string","echo":"p"}}}}}`:                 "a.B output x, of type string, echoes p, a prop of type list",
+		`{"name":"fake","types":{"a.B":{"props":{"p":{"type":"any"}},"outputs":{"x":{"type":"string","echo":"p"}}}}}`:                  "echoes p, a prop of type any",
+		`{"name":"fake","types":{"a.B":{"props":{"p":{"type":"string","secret":true}},"outputs":{"x":{"type":"string","echo":"p"}}}}}`: "echoes p, a secret prop",
+	} {
+		if _, err := ParseSchema([]byte(bad)); err == nil || !strings.Contains(err.Error(), msg) {
+			t.Errorf("%s: err = %v, want %q", bad, err, msg)
+		}
+	}
+}

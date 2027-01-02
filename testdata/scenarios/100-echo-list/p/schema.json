@@ -1,0 +1,17 @@
+{
+  "name": "p",
+  "types": {
+    "net.Net": {
+      "props": { "name": { "type": "string" }, "cidrs": { "type": "list" }, "labels": { "type": "map" } },
+      "outputs": {
+        "id": { "type": "string" },
+        "cidrs": { "type": "list", "of": { "type": "string" }, "echo": "cidrs" },
+        "labels": { "type": "map", "echo": "labels" }
+      }
+    },
+    "net.Use": {
+      "props": { "value": { "type": "string" }, "all": { "type": "list" }, "env": { "type": "string" }, "count": { "type": "number" } },
+      "outputs": {}
+    }
+  }
+}

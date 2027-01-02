@@ -184,8 +184,8 @@ type Field struct {
 	// back, so an import cannot report it. An adoption takes the
 	// program's value for it.
 	WriteOnly bool `json:"writeOnly,omitempty"`
-	// Echo (outputs): the output equals the named string prop, so it is
-	// known at plan time.
+	// Echo (outputs): the output equals the named prop, of the output's
+	// type, so it is known at plan time when the prop's value is.
 	Echo string `json:"echo,omitempty"`
 	// Stable (outputs): an update leaves the output unchanged, so it stays
 	// known while its resource is updated.
@@ -305,9 +305,28 @@ func checkKind(where string, f Field) error {
 	return nil
 }
 
+// checkEcho reports an output o of the type name that echoes what it
+// cannot: no prop, a prop of another type, or a secret prop, whose handle
+// an output cannot hold. A map and an object are one JSON type.
+func checkEcho(name string, props Fields, o Field) error {
+	if o.Echo == "" {
+		return nil
+	}
+	p, ok := props.Get(o.Echo)
+	switch {
+	case !ok:
+		return fmt.Errorf("schema: %s output %s echoes %s, which is not a prop", name, o.Name, o.Echo)
+	case p.Secret:
+		return fmt.Errorf("schema: %s output %s echoes %s, a secret prop: an output cannot hold a secret handle", name, o.Name, o.Echo)
+	case p.Type != o.Type && !(slices.Contains([]Kind{Map, Object}, p.Type) && slices.Contains([]Kind{Map, Object}, o.Type)):
+		return fmt.Errorf("schema: %s output %s, of type %s, echoes %s, a prop of type %s", name, o.Name, o.Type, o.Echo, p.Type)
+	}
+	return nil
+}
+
 // Check reports the first problem with the schema: a name that is not a
-// lowercase identifier, a field with no type or one of no kind, an echo that names no string
-// prop, a timeout that is not a duration, a transient code that is not an
+// lowercase identifier, a field with no type or one of no kind, an echo of
+// no prop, of a secret prop or of a prop of another type, a timeout that is not a duration, a transient code that is not an
 // E_ code, writeOnly on a field that is not a prop, required on a field
 // that is neither config nor a prop, or config on a provider with no types
 // and no reads.
@@ -366,11 +385,8 @@ func (s Schema) Check() error {
 			return fmt.Errorf("schema: %s timeouts %w", name, err)
 		}
 		for _, o := range t.Outputs {
-			if o.Echo == "" {
-				continue
-			}
-			if p, ok := t.Props.Get(o.Echo); !ok || p.Type != String {
-				return fmt.Errorf("schema: %s output %s echoes %s, which is not a string prop", name, o.Name, o.Echo)
+			if err := checkEcho(name, t.Props, o); err != nil {
+				return err
 			}
 		}
 	}
