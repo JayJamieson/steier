@@ -115,6 +115,9 @@ export const region = "au"
 	withoutRegion := s.head + `const db = slicer.vm.VM("db", { cpus: 1, ramGb: 1 })
 export const dbIp = db.ip
 `
+	s.core.want(0, []string{"status"}, `outputs {"dbIp":"192.168.137.2","region":"au"}`, "read by ../app@dev (app@dev): dbIp, region",
+		"steier destroy refuses while 1 other stack(s) read this one")
+	s.app.want(0, []string{"status"}, "reads ../core@dev (core@dev): dbIp, region")
 	s.core.write("steier.js", withoutRegion)
 	s.core.want(1, []string{"plan"}, "E_HAS_CONSUMERS", "app@dev (../app) uses region")
 	s.core.want(1, []string{"apply", "--yes"}, "E_HAS_CONSUMERS")

@@ -462,22 +462,39 @@ func cmdStatus(ctx context.Context, c *cli, args []string) int {
 		return c.errorf("%v", err)
 	}
 	locked := holder != nil && holder.Live(time.Now())
+	type consumer struct {
+		Stack   string   `json:"stack"`
+		Project string   `json:"project"`
+		Outputs []string `json:"outputs"`
+	}
+	outputs, reads, consumers := st.StackOutputs(), st.StackReads(), []consumer{}
+	if reads == nil {
+		reads = []state.StackRead{}
+	}
+	for key, cr := range st.StackConsumers() {
+		consumers = append(consumers, consumer{key, cr.Project, cr.Outputs})
+	}
+	sort.Slice(consumers, func(i, j int) bool { return consumers[i].Stack < consumers[j].Stack })
 	var next []string
 	switch {
 	case locked:
 		next = append(next, "a run holds the stage lock: wait for it, or steier abort asks it to stop")
-	case len(resources) == 0:
+	case len(resources) == 0 && outputs == nil:
 		next = append(next, "steier plan shows what apply would create", "steier apply creates it")
 	default:
 		if drifted > 0 {
 			next = append(next, fmt.Sprintf("steier apply repairs the %d drifted resource(s)", drifted))
 		}
-		next = append(next, "steier plan shows what the program would change",
-			"steier refresh --check looks for drift", "steier destroy deletes everything in this stage")
+		next = append(next, "steier plan shows what the program would change", "steier refresh --check looks for drift")
+		if len(consumers) > 0 {
+			next = append(next, fmt.Sprintf("steier destroy refuses while %d other stack(s) read this one", len(consumers)))
+		} else {
+			next = append(next, "steier destroy deletes everything in this stage")
+		}
 	}
 	if c.json {
 		writeJSON(c.stdout, map[string]any{"project": ws.Project.Name, "stage": stage.Name, "stages": ws.Project.Stages,
-			"resources": resources, "locked": locked, "lock": holder, "next": next})
+			"resources": resources, "outputs": outputs, "reads": reads, "consumers": consumers, "locked": locked, "lock": holder, "next": next})
 		return 0
 	}
 	fmt.Fprintf(c.stdout, "project %s, stage %s (stages: %s)\n", ws.Project.Name, stage.Name, strings.Join(ws.Project.Stages, ", "))
@@ -491,6 +508,18 @@ func cmdStatus(ctx context.Context, c *cli, args []string) int {
 			mark = "  drifted"
 		}
 		fmt.Fprintf(c.stdout, "  %-40s gen %-3d %s%s\n", r.Key, r.Gen, r.Physical, mark)
+	}
+	if outputs == nil {
+		fmt.Fprintln(c.stdout, "outputs: none, nothing is deployed")
+	} else {
+		fmt.Fprintf(c.stdout, "outputs %s\n", compact(outputs))
+	}
+	for _, r := range reads {
+		fmt.Fprintf(c.stdout, "reads %s (%s@%s): %s\n", r.Key(), r.Project, r.Stage, strings.Join(r.Outputs, ", "))
+	}
+	for _, cr := range consumers {
+		_, stage := state.SplitKey(cr.Stack)
+		fmt.Fprintf(c.stdout, "read by %s (%s@%s): %s\n", cr.Stack, cr.Project, stage, strings.Join(cr.Outputs, ", "))
 	}
 	fmt.Fprintln(c.stdout, "next:")
 	for _, n := range next {
