@@ -3,53 +3,79 @@
 package provider
 
 import (
-	"crypto/hmac"
-	"crypto/rand"
+	"crypto/pbkdf2"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 )
 
 // A secret pin is a fingerprint of a secret's value, so a row or a saved
-// plan can tell whether the secret changed without holding it: an
-// HMAC-SHA256 of the value keyed by a random salt, written
-// "hmac-sha256:<salt>:<mac>" in hex. Each pin has its own salt, so two
-// pins of one value differ, and no pin says whether two secrets, or one
-// secret in two plans, are the same. Only Go computes one, at the moment
-// it compares.
-const pinScheme = "hmac-sha256"
+// plan can tell whether the secret changed without holding it. It is
+// PBKDF2-HMAC-SHA256 of the value, written
+// "pbkdf2-sha256:<iterations>:<salt>:<key>" in hex. Pins sit in the state
+// document and in saved plans, which other people and machines read, so
+// each guess at a weak secret costs an attacker the iterations. The salt
+// comes from the project, the stage and the secret's name, not at random:
+// every row that takes one secret then holds one pin, which costs the
+// derivation once per process, and no table of guesses serves two stages.
+// Only Go computes one.
+const (
+	pinScheme     = "pbkdf2-sha256"
+	pinIterations = 100_000
+)
 
-// PinSecret returns a new pin of value.
-func PinSecret(value string) string {
-	salt := make([]byte, 16)
-	_, _ = rand.Read(salt)
-	return pinWith(salt, value)
+// PinSecret returns the pin of the secret name's value in scope, the
+// project and stage that resolve it.
+func PinSecret(scope, name, value string) string {
+	salt := sha256.Sum256([]byte("steier secret pin\x00" + scope + "\x00" + name))
+	return pinWith(pinIterations, salt[:16], value)
 }
 
-func pinWith(salt []byte, value string) string {
-	m := hmac.New(sha256.New, salt)
-	m.Write([]byte(value))
-	return pinScheme + ":" + hex.EncodeToString(salt) + ":" + hex.EncodeToString(m.Sum(nil))
+func pinWith(iter int, salt []byte, value string) string {
+	key, _ := pbkdf2.Key(sha256.New, value, salt, iter, 32)
+	return pinScheme + ":" + strconv.Itoa(iter) + ":" + hex.EncodeToString(salt) + ":" + hex.EncodeToString(key)
 }
+
+// matched remembers each comparison PinMatches made, by pin and a digest
+// of the value, for the life of the process, so comparing many rows' pins
+// of one secret derives its key once.
+var matched sync.Map
 
 // PinMatches reports whether pin is a pin of value.
 func PinMatches(pin, value string) bool {
-	scheme, rest, _ := strings.Cut(pin, ":")
-	s, _, _ := strings.Cut(rest, ":")
-	salt, err := hex.DecodeString(s)
-	if scheme != pinScheme || err != nil {
-		return false
+	d := sha256.Sum256([]byte(value))
+	memo := pin + "\x00" + hex.EncodeToString(d[:])
+	if ok, seen := matched.Load(memo); seen {
+		return ok.(bool)
 	}
-	return hmac.Equal([]byte(pinWith(salt, value)), []byte(pin))
+	ok := pinMatches(pin, value)
+	matched.Store(memo, ok)
+	return ok
 }
 
-// PinSecrets pins each secret of names that r resolves, keeping a pin of
+func pinMatches(pin, value string) bool {
+	parts := strings.Split(pin, ":")
+	if len(parts) != 4 || parts[0] != pinScheme {
+		return false
+	}
+	iter, err := strconv.Atoi(parts[1])
+	salt, serr := hex.DecodeString(parts[2])
+	if err != nil || serr != nil || iter < 1 || iter > 10*pinIterations {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(pinWith(iter, salt, value)), []byte(pin)) == 1
+}
+
+// PinSecrets pins each secret of names that r resolves in scope, keeping a pin of
 // old that still matches, so pinning again what has not changed writes
 // the same pins. A secret r cannot resolve has no pin. It returns nil when
 // nothing is pinned.
-func PinSecrets(names []string, r SecretResolver, old map[string]string) map[string]string {
+func PinSecrets(scope string, names []string, r SecretResolver, old map[string]string) map[string]string {
 	var out map[string]string
 	for _, n := range names {
 		if r == nil {
@@ -65,7 +91,7 @@ func PinSecrets(names []string, r SecretResolver, old map[string]string) map[str
 		if p, ok := old[n]; ok && PinMatches(p, v) {
 			out[n] = p
 		} else {
-			out[n] = PinSecret(v)
+			out[n] = PinSecret(scope, n, v)
 		}
 	}
 	return out
