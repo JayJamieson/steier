@@ -226,7 +226,7 @@ Makes what the program declares exist. It takes the stage lock, runs the changes
 | `--plan <file>` | Apply only what the saved plan approved. The run fails with `E_PLAN_STALE` if the program, a provider, a provider's pin, the state or another stack's output that the plan used has changed, and with `E_SECRET_ROTATED` if a secret the plan's props take has a new value. Both checks run before any change. |
 | `--yes`, `-y` | Do not ask first. |
 
-At a terminal, without `--plan` or `--yes`, `apply` prints the plan and asks `apply these changes? [y/N]`. A plan with no changes that reaches the end of the program exits 0 without asking. What you approve, at the prompt or with `--plan`, bounds the run. A round whose changes fit no approved preview stops the run as `incomplete`.
+At a terminal, without `--plan` or `--yes`, `apply` prints the plan and asks `apply these changes? [y/N]`. A plan with no changes that reaches the end of the program exits 0 without asking and without a run, so `apply` saves nothing, not even outputs that changed. `steier apply --yes` saves them. What you approve, at the prompt or with `--plan`, bounds the run. A round whose changes fit no approved preview stops the run as `incomplete`.
 
 `apply` prints each round and each change as it finishes:
 
