@@ -474,3 +474,6 @@
 == 78-component-syntax
    expect: LOAD ERROR E_SYNTAX at site/components.js:2, the line of a provider's components that does not parse. 
    LOAD ERROR E_SYNTAX at site/components.js:2: site/components.js:2:49: Unexpected token
+== 79-import
+   expect: LOAD ERROR E_IMPORT at steier.js:4: the project has no network.js. 
+   LOAD ERROR E_IMPORT at steier.js:4: steier.js:4:1: ./network.js is not a module of the program: the project has no network.js, outside hidden folders, out and node_modules

@@ -254,3 +254,41 @@ type pinnedAt struct{}
 func (pinnedAt) Locate(ctx context.Context, src provider.Source) (string, provider.Origin, error) {
 	return "/cache/" + src.Ref, provider.Origin{Source: src.String(), Commit: "commit-" + src.Ref, SHA256: "sum-" + src.Ref}, nil
 }
+
+// TestProgramImports checks that a module the program imports, from its
+// entry on, is a file of the project, and that a file nothing imports may
+// import anything.
+func TestProgramImports(t *testing.T) {
+	leakcheck.Check(t)
+	ctx := context.Background()
+	rw, err := rewrite.New(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { rw.Close() })
+	e := &Engine{Rewriter: rw, Open: openFake}
+	for _, c := range []struct {
+		files   map[string]string
+		at, msg string
+	}{
+		{map[string]string{"steier.js": "// network\n\n\nimport { cidr } from \"./network.js\"\n"}, "steier.js:4", `steier.js:4:1: ./network.js is not a module of the program: the project has no network.js`},
+		{map[string]string{"steier.js": `import { f } from "./lib/a.js"`, "lib/a.js": "\nexport * from \"./gone.js\"\n"}, "lib/a.js:2", `lib/a.js:2:1: ./gone.js is not a module of the program: the project has no lib/gone.js`},
+		{map[string]string{"steier.js": `import "../outside.js"`}, "steier.js:1", `../outside.js is not a module of the program`},
+		{map[string]string{"steier.js": `import "./out/x.js"`, "out/x.js": ``}, "steier.js:1", `./out/x.js is not a module of the program`},
+		{map[string]string{"steier.js": `import _ from "lodash"`}, "steier.js:1", `lodash is not a file of the project`},
+		{map[string]string{"steier.js": `import "./lib/a.js"`, "lib/a.js": ``, "scripts/build.js": `import { build } from "vite"; import "./gone.js"`}, "", ""},
+	} {
+		dir := t.TempDir()
+		writeFiles(t, dir, c.files)
+		_, err := e.Load(ctx, dir, "dev")
+		if c.at == "" {
+			if err != nil {
+				t.Errorf("%v: %v", c.files, err)
+			}
+			continue
+		}
+		if provider.Code(err) != "E_IMPORT" || provider.At(err) != c.at || !strings.Contains(err.Error(), c.msg) {
+			t.Errorf("%v: err = %v (%s at %s), want E_IMPORT at %s %q", c.files, err, provider.Code(err), provider.At(err), c.at, c.msg)
+		}
+	}
+}

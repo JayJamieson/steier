@@ -460,7 +460,7 @@ func (e *Engine) rewriteAll(ctx context.Context, dir string) (fstest.MapFS, []ca
 	}
 	m := fstest.MapFS{}
 	var calls []call
-	var imports []rewrite.Import // each file's, with Spec from the project
+	imports := map[string][]rewrite.Import{} // each file's, as written
 	folders := []string{componentMount}
 	err := filepath.WalkDir(dir, func(file string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -490,11 +490,7 @@ func (e *Engine) rewriteAll(ctx context.Context, dir string) (fstest.MapFS, []ca
 		if err != nil {
 			return err
 		}
-		for _, imp := range res.Imports {
-			if !imp.Dynamic {
-				imports = append(imports, rewrite.Import{Spec: path.Join(path.Dir(rel), imp.Spec), At: imp.At})
-			}
-		}
+		imports[rel] = res.Imports
 		m[rel] = &fstest.MapFile{Data: []byte(res.Code)}
 		for _, p := range res.Providers {
 			calls = append(calls, call{rel, p})
@@ -504,17 +500,46 @@ func (e *Engine) rewriteAll(ctx context.Context, dir string) (fstest.MapFS, []ca
 	if err != nil {
 		return nil, nil, err
 	}
-	// A provider's modules are not the program's: its components are
-	// called on an instance.
-	for _, imp := range imports {
-		for _, f := range folders {
-			if strings.HasPrefix(imp.Spec, f) {
-				return nil, nil, errorAt("E_IMPORT", imp.At, "%s is in a provider folder, not a module of the program. Call a provider's components on an instance of it", imp.Spec)
-			}
-		}
+	if err := checkImports(m, imports, folders); err != nil {
+		return nil, nil, err
 	}
 	m["__entry.js"] = &fstest.MapFile{Data: []byte(`import * as ns from "./` + EntryFile + `"; __steierOutputs(ns);`)}
 	return m, calls, nil
+}
+
+// checkImports follows the program's static imports from its entry, so
+// each module the plan sandbox loads is a file of the project it read. A
+// file nothing imports may import anything. A provider's modules are not
+// the program's: its components are called on an instance.
+func checkImports(m fstest.MapFS, imports map[string][]rewrite.Import, folders []string) error {
+	seen := map[string]bool{EntryFile: true}
+	queue := []string{EntryFile}
+	for len(queue) > 0 {
+		rel := queue[0]
+		queue = queue[1:]
+		for _, imp := range imports[rel] {
+			if imp.Dynamic {
+				continue
+			}
+			if !strings.HasPrefix(imp.Spec, "./") && !strings.HasPrefix(imp.Spec, "../") {
+				return errorAt("E_IMPORT", imp.At, "%s is not a file of the project. A program imports its own modules by a path starting with ./ or ../, and a provider with steier.provider", imp.Spec)
+			}
+			name := path.Join(path.Dir(rel), imp.Spec)
+			for _, f := range folders {
+				if strings.HasPrefix(name, f) {
+					return errorAt("E_IMPORT", imp.At, "%s is in a provider folder, not a module of the program. Call a provider's components on an instance of it", name)
+				}
+			}
+			if m[name] == nil {
+				return errorAt("E_IMPORT", imp.At, "%s is not a module of the program: the project has no %s, outside hidden folders, out and node_modules", imp.Spec, name)
+			}
+			if !seen[name] {
+				seen[name] = true
+				queue = append(queue, name)
+			}
+		}
+	}
+	return nil
 }
 
 // stageSource parses every source a call may name, so a mistake in one
