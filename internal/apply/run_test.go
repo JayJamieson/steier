@@ -230,7 +230,7 @@ func TestOrphansAndDestroy(t *testing.T) {
 
 func TestAbortStopsDispatching(t *testing.T) {
 	f := newFixture(t)
-	lock, err := f.stage.Lock()
+	lock, err := f.stage.Lock(context.Background(), f.runner.State)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,7 +240,7 @@ func TestAbortStopsDispatching(t *testing.T) {
 	f.runner.Progress = func(e Event) {
 		if e.Kind == EventDone && n == 0 {
 			n++
-			if ok, err := f.stage.RequestAbort(); !ok || err != nil {
+			if ok, err := f.stage.RequestAbort(context.Background()); !ok || err != nil {
 				t.Errorf("RequestAbort = %v, %v", ok, err)
 			}
 		}
@@ -594,14 +594,14 @@ func TestRetryDeletesAndStops(t *testing.T) {
 	}
 
 	// steier abort during a wait stops the retries.
-	lock, err := f.stage.Lock()
+	lock, err := f.stage.Lock(context.Background(), f.runner.State)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer lock.Close()
 	f.runner.Lock = lock
 	f.runner.Sleep = func(ctx context.Context, d time.Duration) error {
-		if ok, err := f.stage.RequestAbort(); !ok || err != nil {
+		if ok, err := f.stage.RequestAbort(context.Background()); !ok || err != nil {
 			t.Errorf("RequestAbort = %v, %v", ok, err)
 		}
 		return nil
@@ -813,13 +813,13 @@ func TestPauseEndsEarly(t *testing.T) {
 	if err := f.runner.pause(ctx, time.Hour); err == nil || time.Since(start) > 2*time.Second {
 		t.Errorf("a pause past its context = %v after %v", err, time.Since(start))
 	}
-	lock, err := f.stage.Lock()
+	lock, err := f.stage.Lock(context.Background(), f.runner.State)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer lock.Close()
 	f.runner.Lock = lock
-	if ok, err := f.stage.RequestAbort(); !ok || err != nil {
+	if ok, err := f.stage.RequestAbort(context.Background()); !ok || err != nil {
 		t.Fatalf("RequestAbort = %v, %v", ok, err)
 	}
 	start = time.Now()

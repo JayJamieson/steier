@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/JayJamieson/steier/internal/provider"
@@ -149,20 +150,49 @@ func TestConflict(t *testing.T) {
 	}
 }
 
-// memStore is a Store in memory, with a counter for a version.
+// memStore is a Store in memory, with a counter for a version. Every call
+// fails with fail when it is set.
 type memStore struct {
+	mu      sync.Mutex
 	data    []byte
 	version string
+	fail    error
 }
 
-func (m *memStore) Read(context.Context) ([]byte, string, error) { return m.data, m.version, nil }
+func (m *memStore) Read(context.Context) ([]byte, string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.data, m.version, m.fail
+}
 
 func (m *memStore) Write(_ context.Context, data []byte, ifVersion string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.fail != nil {
+		return "", m.fail
+	}
 	if ifVersion != m.version {
 		return "", ErrConflict
 	}
 	m.data, m.version = data, m.version+"+"
 	return m.version, nil
+}
+
+// edit changes the stored document as another client would.
+func (m *memStore) edit(f func(doc map[string]any)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var doc map[string]any
+	_ = json.Unmarshal(m.data, &doc)
+	f(doc)
+	m.data, _ = json.Marshal(doc)
+	m.version += "+"
+}
+
+func (m *memStore) setFail(err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.fail = err
 }
 
 func TestConfiguredStore(t *testing.T) {
@@ -226,28 +256,30 @@ func TestConfiguredStore(t *testing.T) {
 
 func TestLockAndAbort(t *testing.T) {
 	w := initProject(t)
+	ctx := context.Background()
 	st, _ := w.Stage("dev")
-	if ok, _ := st.RequestAbort(); ok {
+	state, _ := st.Load(ctx)
+	if ok, _ := st.RequestAbort(ctx); ok {
 		t.Error("RequestAbort reported a run when none holds the lock")
 	}
-	l, err := st.Lock()
+	l, err := st.Lock(ctx, state)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.Lock(); !errors.Is(err, ErrLocked) || !strings.Contains(err.Error(), "steier abort") {
+	if _, err := st.Lock(ctx, state); !errors.Is(err, ErrLocked) || !strings.Contains(err.Error(), "steier abort") {
 		t.Errorf("a second Lock = %v", err)
 	}
 	if l.AbortRequested() {
 		t.Error("abort requested before anyone asked")
 	}
-	if ok, err := st.RequestAbort(); !ok || err != nil {
+	if ok, err := st.RequestAbort(ctx); !ok || err != nil {
 		t.Errorf("RequestAbort = %v, %v", ok, err)
 	}
 	if !l.AbortRequested() {
 		t.Error("the holder did not see the abort")
 	}
 	l.Close()
-	l2, err := st.Lock()
+	l2, err := st.Lock(ctx, state)
 	if err != nil {
 		t.Fatal(err)
 	}
