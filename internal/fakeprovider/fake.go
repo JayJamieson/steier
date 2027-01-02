@@ -28,6 +28,7 @@ var schema = provider.Schema{
 	},
 	Types: map[string]provider.Type{
 		"s3.Bucket": {
+			Stateful: true,
 			Props: provider.Fields{
 				{Name: "name", Type: provider.String},
 				{Name: "versioning", Type: provider.Boolean},
@@ -202,15 +203,16 @@ func (p *Provider) Apply(ctx context.Context, req provider.ApplyRequest) (provid
 		}
 	}
 	// A create finds what an earlier try made by its tag. One of its name
-	// that this stack did not make is someone else's: E_OWNED.
+	// that no resource of the stage made is someone else's: E_OWNED.
 	if id == "" && props.Name != "" {
+		ours := req.Env.Tag("")
 		for _, pid := range slices.Sorted(maps.Keys(p.live)) {
 			r := p.live[pid]
 			var live struct {
 				Name string `json:"name"`
 			}
 			_ = json.Unmarshal(r.Props, &live)
-			if r.Type == req.Type && r.Tag != tag && live.Name == props.Name {
+			if r.Type == req.Type && !strings.HasPrefix(r.Tag, ours) && live.Name == props.Name {
 				return provider.ApplyResult{}, provider.WithFix(
 					provider.Errorf("E_OWNED", "fake: a %s named %s exists as %s, and this stack did not make it", req.Type, props.Name, pid),
 					fmt.Sprintf("adopt it with { adopt: %q }, or give this one another name", pid))

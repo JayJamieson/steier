@@ -590,7 +590,7 @@
     }
     // An adoption records the options with the row.
     if (action === "same" && !adoption && marked(opts, row)) action = "mark";
-    __emit(nativeStringify({ key, type, provider: inst.name, config: sconfig, action, props: sprops, deps: [...deps].sort(), options: opts, moveFrom, adopt: adoption, at: where() }));
+    __emit(nativeStringify({ key, type, provider: inst.name, config: sconfig, action, props: sprops, deps: [...deps].sort(), options: opts, stateful: !!schema.stateful, moveFrom, adopt: adoption, at: where() }));
     const cache = Object.create(null);
     const rec = new Proxy({}, {
       get(t, k) {

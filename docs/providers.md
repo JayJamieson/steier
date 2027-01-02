@@ -60,6 +60,7 @@ A provider can also come from a folder of a GitHub repository at a ref, or from 
 - Type and read names have two parts, `<service>.<Name>`, because a program reaches them as `notes.note.Note(...)`.
 - Each field has a `type`: `string`, `number`, `boolean`, `list`, `map` or `object`.
 - `"transient": ["E_RATE_LIMITED", "E_BUSY"]`, at the top or on a type, lists the error codes a call may pass if it is tried again. A resource's `retry` option tries again only these, the provider's and its type's. List only errors a second try can fix, and throw them as the section on `driver.js` says.
+- `"stateful": true` on a type says its thing holds data that a delete loses, such as a database or a VM's disk. A plan that deletes one and creates one of the same type and props under another key, a rename without `renamedFrom`, fails with `E_RECREATE_AMBIGUOUS`.
 - A type may give `"timeouts": { "create": "30m", "update": "5m", "delete": "10m" }`, how long each operation may take, in whole numbers with units `h`, `m`, `s` or `ms`. A resource's `timeouts` option goes over it. Without either, a call has 20 minutes.
 
 The flags on a field are:

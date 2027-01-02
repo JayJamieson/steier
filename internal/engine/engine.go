@@ -104,6 +104,8 @@ type Decl struct {
 	Props    json.RawMessage `json:"props"`
 	Deps     []string        `json:"deps"`
 	Options  Options         `json:"options"`
+	// Stateful is the type's flag: its thing holds data a delete loses.
+	Stateful bool `json:"stateful,omitempty"`
 	// MoveFrom is set while the row the declaration was planned against
 	// still has its old key, Options.RenamedFrom. Action is what applying
 	// the declaration does once that row has moved.
@@ -169,16 +171,19 @@ type Stop struct {
 	Code string   `json:"code,omitempty"`
 	// Key is a boolean cut's question as text, which its assumption is
 	// keyed by. Question is the question itself.
-	Key      string     `json:"key,omitempty"`
-	Question *Question  `json:"question,omitempty"`
-	Why      string     `json:"why,omitempty"`
-	Message  string     `json:"message,omitempty"`
-	At       string     `json:"at"`
-	Refs     []string   `json:"refs,omitempty"`
-	Read     *ReadReq   `json:"read,omitempty"`
-	Import   *ImportReq `json:"import,omitempty"`
-	Stack    *StackReq  `json:"stack,omitempty"`
-	Path     string     `json:"path,omitempty"`
+	Key      string    `json:"key,omitempty"`
+	Question *Question `json:"question,omitempty"`
+	Why      string    `json:"why,omitempty"`
+	Message  string    `json:"message,omitempty"`
+	// Fix is the next step for an error, when the site that found it knows
+	// one better than its code's.
+	Fix    string     `json:"fix,omitempty"`
+	At     string     `json:"at"`
+	Refs   []string   `json:"refs,omitempty"`
+	Read   *ReadReq   `json:"read,omitempty"`
+	Import *ImportReq `json:"import,omitempty"`
+	Stack  *StackReq  `json:"stack,omitempty"`
+	Path   string     `json:"path,omitempty"`
 }
 
 // Question is what a boolean cut asks of a value known only after apply,

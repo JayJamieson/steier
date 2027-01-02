@@ -87,8 +87,11 @@ const (
 // such as E_PLAN_STALE. Next is the plan from where an incomplete run
 // stopped.
 type Result struct {
-	Status  Status          `json:"status"`
-	Code    string          `json:"code,omitempty"`
+	Status Status `json:"status"`
+	Code   string `json:"code,omitempty"`
+	// At is where in the program a failure is, and Fix the next step.
+	At      string          `json:"at,omitempty"`
+	Fix     string          `json:"fix,omitempty"`
 	Message string          `json:"message,omitempty"`
 	Rounds  int             `json:"rounds,omitempty"`
 	Elapsed time.Duration   `json:"elapsedNs"`
@@ -249,6 +252,10 @@ func (r *Runner) Apply(ctx context.Context, proj *engine.Project, approved *Save
 			}
 			if err := dropsUsed(r.State.StackConsumers(), p.Outputs); err != nil {
 				return end(Failed, provider.Code(err), "%s", err.Error())
+			}
+			if s := recreated(p.Decls, leave, rows); s != nil {
+				res.At, res.Fix = s.At, s.Fix
+				return end(Failed, s.Code, "%s at %s: %s", s.Code, s.At, s.Message)
 			}
 		}
 		// Moves take a round of their own, so the next pass plans each
