@@ -84,7 +84,7 @@ func writeChange(w io.Writer, ch apply.Change, indent string) {
 	case engine.Adopt:
 		fmt.Fprintf(w, "%s        takes over %s, changing nothing\n", indent, ch.Physical)
 		if len(ch.Uncompared) > 0 {
-			fmt.Fprintf(w, "%s        uncompared: %s, the program's value is taken\n", indent, strings.Join(ch.Uncompared, ", "))
+			fmt.Fprintf(w, "%s        uncompared, taken from the program: %s\n", indent, strings.Join(ch.Uncompared, ", "))
 		}
 	}
 }
