@@ -1,0 +1,9 @@
+{
+  "name": "site",
+  "types": {
+    "page.Page": {
+      "props": { "title": { "type": "string" }, "bucket": { "type": "string" } },
+      "outputs": { "url": { "type": "string" } }
+    }
+  }
+}
