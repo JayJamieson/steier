@@ -12,6 +12,7 @@ exclude_docs: |
   *.go
   example-provider/
   example-store/
+  design/
 
 theme:
   name: material
