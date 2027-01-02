@@ -52,6 +52,8 @@ The engine talks to providers through one Go interface, `internal/provider.Provi
  web.ip.slice(0, 3)                          → Proxy trap → PLAIN CUT, the pass ends at that line
  slicer.groups.getGroup({ name })            → READ CUT → Go runs the read off the owner goroutine, caches it, reruns
  steier.asset("files/index.html")            → ASSET CUT → Go hashes the file off the owner goroutine, caches it, reruns
+ VM("db", {...}, { adopt: "vm-3" }), no row   → IMPORT CUT → Go runs driver.import off the owner goroutine, caches it,
+                                                reruns; the declaration is planned against what is live as if it were the row
 ```
 
 A cut is a Go host function that panics. ajar poisons that pass's sandbox, so no `try`/`catch` in the program can swallow it.
@@ -71,13 +73,15 @@ For `examples/lab`:
 
 A change is ready when its props hold no `$pending` and none of its dependencies changes in the same round. Running apply again finds everything "same" and does nothing. A VM lost from the state is found again by its `steier=<project>/<stage>/<key>` tag.
 
-Resource options add three changes that call no provider:
+Resource options add four changes that call no provider:
 
 ```text
  move     renamedFrom found the row under its old key. A round of its own, before anything else:
           the row takes the new key, keeps its gen, and other rows' deps and depGens follow it
  mark     only protect, retain, timeouts or retry changed: the row records it
  forget   a retained row left the program, or met a destroy: drop the row, name the physical ID
+ adopt    a key with no row adopts what import found: record it as the row, with a new gen. An update
+          or replace planned against it runs right after, in the same change. What depends on it waits
 ```
 
 What leaves the program is decided once a pass is complete, before any change runs. A protected row among it, retained or not, stops the run with `E_PROTECTED`, and so does a replace of one in the pass. The row's flag counts, not the program's, so taking `protect` off is a deploy of its own. A moved row keeps what its provider made under the old key: a moved VM keeps the tag of its old key, so it is not found again by tag if lost from the state.
@@ -101,7 +105,10 @@ Each Apply and Delete a change makes runs within its resource's limits:
                       a round's changes fit no approved branch   → incomplete, exit 3, prints the next plan
                       (an approved replace also permits an update, and either a mark)
                       a move is keyed by its old key, so a move and an update of the new key fit one branch
+                      an adopt is keyed "<key>@<physical>", and its update or replace by the key
 ```
+
+A plan's reads and imports are not in the fingerprint: apply runs them again. When an import finds the thing changed since the plan, the adoption may need an update or a replace the plan did not show, and the branch check stops the run before it.
 
 At a terminal, `apply` without `--plan` shows the plan, asks, and then holds the run to what it showed in the same way.
 
