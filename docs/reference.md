@@ -168,6 +168,7 @@ The Slicer provider's own codes, besides steier's `E_NOT_FOUND`, `E_OWNED` and `
 | `E_SLICER_CONFIG` | The Slicer provider's config lacks `url`, or `group` when the daemon has more than one host group. | give steier.provider the url of the daemon, and a group the message lists |
 | `E_SLICER_API` | The Slicer daemon answered with an error, such as 401 for a wrong token. | check the daemon and the token, set with steier secret set slicer_token --stage `<stage>` |
 | `E_EXEC_FAILED` | A `slicer.vm.Exec` command exited with a status other than 0. | fix the command, or set allowFailure: true |
+| `E_SLICER_FILE` | A `slicer.vm.File` sets `mode` with a `source` that is a folder. | leave mode out: each file of a folder keeps its own permission bits |
 
 ## Providers
 
@@ -203,11 +204,11 @@ The Slicer provider is the folder `providers/slicer` in the steier repository.
 | Type | Props | Outputs |
 | --- | --- | --- |
 | `slicer.vm.VM` | `group`, `cpus`, `ramGb`, `tags`, `userdata` (all replace the VM; `cpus`, `ramGb` and `userdata` are writeOnly) | `hostname`, `ip`, `group` |
-| `slicer.vm.File` | `vm`, `path` (both required, both replace), `content` (secretOk) or `source` (an asset), `mode`, `uid` | `path`, `sha256` |
+| `slicer.vm.File` | `vm`, `path` (both required, both replace), `content` (secretOk) or `source` (an asset, a file or a folder), `mode` (a file only), `uid` | `path`, `sha256`, `files` (a folder's) |
 | `slicer.vm.Exec` | `vm`, `run` (both required; `run` secretOk), `env` (secretOk), `uid`, `cwd`, `triggers`, `allowFailure`, `destroy` | `exitCode`, `stdout` |
 | `slicer.vm.Download` | `vm`, `path`, `dest` (all required; `dest` inside the project), `triggers` | `dest`, `sha256`, `bytes` |
 
-A VM can be adopted by its hostname. The others cannot (`E_NO_IMPORT`). An update whose VM is gone fails with `E_RESOURCE_GONE`, and so does an update of a File, Exec or Download on it. Slicer reuses hostnames, so an update that finds its VM's hostname on the VM of another resource of the stage fails with `E_OWNED`. Either way `steier refresh --write` drops the row, and the next plan creates it. Read: `slicer.groups.getGroup({ name })` returns `{ name, cpus, ramGb, count }`. An Exec runs again when its props change, so put what should re-run it in `triggers`. Output from an Exec has every secret value replaced with `***`.
+A VM can be adopted by its hostname. The others cannot (`E_NO_IMPORT`). An update whose VM is gone fails with `E_RESOURCE_GONE`, and so does an update of a File, Exec or Download on it. Slicer reuses hostnames, so an update that finds its VM's hostname on the VM of another resource of the stage fails with `E_OWNED`. Either way `steier refresh --write` drops the row, and the next plan creates it. A File whose `source` is a folder unpacks the folder's files under `path`, as `slicer cp -r` does. Its `sha256` is the folder's asset hash, made on the VM from those files alone, and `files` names them, so a file in `path` that steier did not copy is not drift, and a delete removes only the files, leaving their folders. An update removes the files that have left the folder. Read: `slicer.groups.getGroup({ name })` returns `{ name, cpus, ramGb, count }`. An Exec runs again when its props change, so put what should re-run it in `triggers`. Output from an Exec has every secret value replaced with `***`.
 
 Config: `url` is the daemon's unix socket path (starting with `/` or `./`) or its http(s) URL. `token` is a secret handle sent as a bearer token, usually `steier.secret("slicer_token")` after `steier secret set slicer_token < ~/.slicer/token`. `group` is the default host group, needed when the daemon has more than one.
 

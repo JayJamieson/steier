@@ -190,6 +190,7 @@ Any string in `url`, `query` values, `headers` values and `body` may be a secret
 | a string, a handle or a `$join` | `text/plain; charset=utf-8` |
 | `{ file: "path" }` | the project file's bytes, `application/octet-stream` |
 | `{ base64: "..." }` | the decoded bytes, `application/octet-stream` |
+| `{ tar: "path" }`, with `gzip: true` or not | the project folder's files as a tar stream, `application/x-tar`, or gzipped, `application/gzip`. It holds the files `fs.list` names, at their paths from the folder, with the folders above them, each file with its permission bits and none with a time or an owner, so a folder always makes the same stream |
 | any other JSON value | `application/json`, with every handle in it resolved |
 
 `response` is one of:
@@ -222,7 +223,7 @@ Paths are relative to the project directory and must stay inside it. Every funct
 
 A prop that takes `steier.asset(path)` gets `{ path, hash }`, with `path` as the program wrote it, from the project directory. `hash` changes whenever the content does, so a changed asset is an update and the driver need not compare files itself.
 
-An asset may be a file or a folder, and `fs.stat(path).isDir` tells which. Send a file with `body: { file: path }`. A folder is its files: `fs.list(path)` names each one, by its path from the folder, in the byte order of the paths, and ``body: { file: `${path}/${f.path}` }`` sends one. A folder's hash is the SHA-256 of one line per file, in that order: the path, a NUL byte, the file's SHA-256 in hex and a newline. So an empty folder inside adds nothing, and `fs.sha256(path)` gives the same hash. A symlink in the folder counts as the file it points to. steier refuses one that leads out of the project, to a folder or to nothing, and a program meets that as `E_ASSET` at plan.
+An asset may be a file or a folder, and `fs.stat(path).isDir` tells which. Send a file with `body: { file: path }`. A folder is its files: `fs.list(path)` names each one, by its path from the folder, in the byte order of the paths, and ``body: { file: `${path}/${f.path}` }`` sends one, or `body: { tar: path }` sends them all as one tar stream. A folder's hash is the SHA-256 of one line per file, in that order: the path, a NUL byte, the file's SHA-256 in hex and a newline. So an empty folder inside adds nothing, and `fs.sha256(path)` gives the same hash. A symlink in the folder counts as the file it points to. steier refuses one that leads out of the project, to a folder or to nothing, and a program meets that as `E_ASSET` at plan.
 
 ## Checking a provider
 

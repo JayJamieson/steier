@@ -209,3 +209,106 @@ func TestSlicerContradictions(t *testing.T) {
 		t.Errorf("refresh, which the fix runs, = %+v, %v: it should find the VM gone", r, err)
 	}
 }
+
+// TestSlicerFolder copies a folder asset to a VM as slicer cp -r does, in
+// tar mode, and checks, updates and deletes only the files it copied.
+func TestSlicerFolder(t *testing.T) {
+	leakcheck.Check(t)
+	fake := slicertest.Start(t, "tok-123")
+	p, err := jsdriver.Load(filepath.Join("..", "..", "providers", "slicer"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	ctx := context.Background()
+	env := provider.Env{Project: "lab", Stage: "dev", Dir: dir, Secrets: provider.StaticSecrets{"slicer_token": "tok-123"}}
+	config := json.RawMessage(`{"url":"` + fake.Socket + `","token":{"$secret":"secret:slicer_token"},"group":"vm"}`)
+	if _, err := p.Apply(ctx, provider.ApplyRequest{Env: env, Op: provider.Create, Type: "slicer.vm.VM", Key: "slicer.vm.VM:web", Config: config, Props: json.RawMessage(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, data string) {
+		t.Helper()
+		_ = os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755)
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("site/index.html", "<h1>hi</h1>")
+	write("site/css/a.css", "p{}")
+	write("site/it's.txt", "quoted")
+	fake.SetFile("vm-1", "/srv/site/other.txt", "not ours")
+	hash := func() string {
+		t.Helper()
+		root, _ := os.OpenRoot(dir)
+		defer root.Close()
+		h, err := provider.AssetHash(root, "site")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	props := `{"vm":"vm-1","path":"/srv/site/","source":{"path":"site","hash":"x"}}`
+	apply := func(prior *provider.Prior) (provider.ApplyResult, error) {
+		op := provider.Create
+		if prior != nil {
+			op = provider.Update
+		}
+		return p.Apply(ctx, provider.ApplyRequest{Env: env, Op: op, Type: "slicer.vm.File", Key: "slicer.vm.File:site", Config: config, Props: json.RawMessage(props), Prior: prior})
+	}
+
+	res, err := apply(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"path":"/srv/site/","sha256":"` + hash() + `","files":["css/a.css","index.html","it's.txt"]}`
+	if string(res.Outputs) != want {
+		t.Errorf("outputs = %s\nwant      %s", res.Outputs, want)
+	}
+	files := fake.VMs()["vm-1"].Files
+	if files["/srv/site/index.html"] != "<h1>hi</h1>" || files["/srv/site/css/a.css"] != "p{}" || files["/srv/site/it's.txt"] != "quoted" {
+		t.Errorf("files on the VM = %v", files)
+	}
+
+	prior := provider.Prior{Physical: res.Physical, Config: config, Props: json.RawMessage(props), Outputs: res.Outputs}
+	refresh := func() provider.RefreshResult {
+		t.Helper()
+		r, err := p.Refresh(ctx, provider.RefreshRequest{Env: env, Type: "slicer.vm.File", Prior: prior})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	// A file in the folder on the VM that steier did not copy is not drift.
+	if r := refresh(); !r.Exists || len(r.Drift) != 0 {
+		t.Errorf("refresh of an untouched folder = %+v", r)
+	}
+	fake.SetFile("vm-1", "/srv/site/css/a.css", "tampered")
+	if r := refresh(); len(r.Drift) != 1 {
+		t.Errorf("refresh of a tampered folder = %+v", r)
+	}
+
+	// An update copies the folder again and removes what left it.
+	_ = os.Remove(filepath.Join(dir, "site", "it's.txt"))
+	res, err = apply(&prior)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files = fake.VMs()["vm-1"].Files
+	if _, ok := files["/srv/site/it's.txt"]; ok || files["/srv/site/css/a.css"] != "p{}" || !strings.Contains(string(res.Outputs), hash()) {
+		t.Errorf("after the update, files on the VM = %v, outputs %s", files, res.Outputs)
+	}
+
+	props = `{"vm":"vm-1","path":"/srv/site/","source":{"path":"site","hash":"x"},"mode":"0755"}`
+	if _, err := apply(nil); provider.Code(err) != "E_SLICER_FILE" {
+		t.Errorf("mode with a folder = %v (%s)", err, provider.Code(err))
+	}
+
+	prior = provider.Prior{Physical: res.Physical, Config: config, Props: json.RawMessage(props), Outputs: res.Outputs}
+	if err := p.Delete(ctx, provider.DeleteRequest{Env: env, Type: "slicer.vm.File", Prior: prior}); err != nil {
+		t.Fatal(err)
+	}
+	files = fake.VMs()["vm-1"].Files
+	if len(files) != 1 || files["/srv/site/other.txt"] != "not ours" {
+		t.Errorf("delete left %v, want only the file steier did not copy", files)
+	}
+}

@@ -142,4 +142,6 @@ var catalog = []Entry{
 		Fix: "check the daemon and the token, set with steier secret set slicer_token --stage {stage}"},
 	{Code: "E_EXEC_FAILED", Provider: "slicer", When: "A `slicer.vm.Exec` command exited with a status other than 0.",
 		Fix: "fix the command, or set allowFailure: true"},
+	{Code: "E_SLICER_FILE", Provider: "slicer", When: "A `slicer.vm.File` sets `mode` with a `source` that is a folder.",
+		Fix: "leave mode out: each file of a folder keeps its own permission bits"},
 }

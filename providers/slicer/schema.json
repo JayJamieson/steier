@@ -31,7 +31,7 @@
         "content": { "type": "string", "secretOk": true }, "source": { "type": "object" },
         "mode": { "type": "string" }, "uid": { "type": "number" }
       },
-      "outputs": { "path": { "type": "string", "echo": "path" }, "sha256": { "type": "string" } }
+      "outputs": { "path": { "type": "string", "echo": "path" }, "sha256": { "type": "string" }, "files": { "type": "list", "of": { "type": "string" } } }
     },
     "vm.Download": {
       "props": { "vm": { "type": "string", "required": true }, "path": { "type": "string", "required": true }, "dest": { "type": "string", "required": true }, "triggers": { "type": "list" } },
