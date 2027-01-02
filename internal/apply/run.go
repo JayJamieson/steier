@@ -29,7 +29,7 @@ type Runner struct {
 	// those the state recorded for rows the program no longer declares.
 	Providers *provider.Registry
 	// Lock, when set, is the stage lock the run holds. The runner stops
-	// dispatching once steier abort asks it to.
+	// dispatching once steier abort asks it to, or once it loses the lock.
 	Lock *state.Lock
 	// Progress, when set, hears about each step as it happens.
 	Progress func(Event)
@@ -93,7 +93,36 @@ type Result struct {
 	Next    *View           `json:"next,omitempty"`
 }
 
-func (r *Runner) aborted() bool { return r.Lock != nil && r.Lock.AbortRequested() }
+// errAborted is why a run halts when steier abort asks it to.
+var errAborted = errors.New("steier abort")
+
+// halted reports why the run must stop dispatching: it lost the stage lock,
+// or steier abort asked it to stop. With check set, a lock on a shared
+// store first reads the store for either, so a run about to dispatch hears
+// them at once rather than at its next renewal.
+func (r *Runner) halted(ctx context.Context, check bool) error {
+	if r.Lock == nil {
+		return nil
+	}
+	if check {
+		r.Lock.Check(ctx)
+	}
+	if err := r.Lock.Lost(); err != nil {
+		return err
+	}
+	if r.Lock.AbortRequested() {
+		return errAborted
+	}
+	return nil
+}
+
+// stop is how a run that halted before the step named before ends.
+func stop(why error, before string) (Status, string, string) {
+	if why == errAborted {
+		return Aborted, "", "stopped by steier abort before " + before
+	}
+	return Failed, provider.Code(why), fmt.Sprintf("%v. The run stopped before %s", why, before)
+}
 
 // Plan plans proj against the runner's state.
 func (r *Runner) Plan(ctx context.Context, proj *engine.Project) *View {
@@ -136,8 +165,9 @@ func (r *Runner) Apply(ctx context.Context, proj *engine.Project, approved *Save
 	lk := engine.NewLookups()
 	for round := 1; round <= MaxRounds; round++ {
 		res.Rounds = round
-		if r.aborted() {
-			return end(Aborted, "", "stopped by steier abort before round %d", round)
+		if why := r.halted(ctx, true); why != nil {
+			status, code, msg := stop(why, fmt.Sprintf("round %d", round))
+			return end(status, code, "%s", msg)
 		}
 		p := r.Engine.Pass(ctx, proj, nil, r.State.JSON(), lk)
 		if p.Err != nil {
@@ -232,7 +262,8 @@ func (r *Runner) Apply(ctx context.Context, proj *engine.Project, approved *Save
 			if stopped, err := r.leave(ctx, leave, rows); err != nil {
 				return end(Failed, provider.Code(err), "%s", err.Error())
 			} else if stopped != "" {
-				return end(Aborted, "", "stopped by steier abort before %s", stopped)
+				status, code, msg := stop(r.halted(ctx, false), stopped)
+				return end(status, code, "%s", msg)
 			}
 			var out struct {
 				Outputs json.RawMessage `json:"outputs"`
@@ -391,8 +422,11 @@ func (r *Runner) call(ctx context.Context, l limits, fn func(context.Context) er
 			if ctx.Err() != nil {
 				return fmt.Errorf("%w, after %d of %d tries: the run was cancelled", err, try, l.attempts)
 			}
-			if r.aborted() {
+			switch why := r.halted(ctx, false); {
+			case why == errAborted:
 				return fmt.Errorf("%w, after %d of %d tries: steier abort stopped the retries", err, try, l.attempts)
+			case why != nil:
+				return fmt.Errorf("%w, after %d of %d tries: %v", err, try, l.attempts, why)
 			}
 			return nil
 		}
@@ -438,7 +472,7 @@ func (r *Runner) pause(ctx context.Context, d time.Duration) error {
 		case <-done.C:
 			return nil
 		case <-poll.C:
-			if r.aborted() {
+			if r.halted(ctx, false) != nil {
 				return nil
 			}
 		}
@@ -517,12 +551,11 @@ func (r *Runner) record(ctx context.Context, d engine.Decl, props, outputs json.
 	return r.State.Record(ctx, d.Key, row, dir)
 }
 
-// leave carries out what leaving planned, in order, until one fails or
-// steier abort asks the run to stop. It returns the change the abort
-// stopped it before.
+// leave carries out what leaving planned, in order, until one fails or the
+// run halts. It returns the change the run halted before.
 func (r *Runner) leave(ctx context.Context, changes []Change, rows map[string]*state.Row) (stopped string, err error) {
 	for _, c := range changes {
-		if r.aborted() {
+		if r.halted(ctx, true) != nil {
 			return fmt.Sprintf("%s %s", c.Action, c.Key), nil
 		}
 		var err error
@@ -569,7 +602,7 @@ func (r *Runner) Destroy(ctx context.Context) Result {
 	case err != nil:
 		res.Status, res.Code, res.Message = Failed, provider.Code(err), err.Error()
 	case stopped != "":
-		res.Status, res.Message = Aborted, "stopped by steier abort before "+stopped
+		res.Status, res.Code, res.Message = stop(r.halted(ctx, false), stopped)
 	}
 	res.Elapsed = time.Since(start)
 	return res
