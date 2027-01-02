@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -190,9 +191,30 @@ func (p *Provider) Apply(ctx context.Context, req provider.ApplyRequest) (provid
 	if req.Prior != nil {
 		id = req.Prior.Physical
 	}
+	// An update finds its thing by the row's physical ID, and one gone
+	// since is E_RESOURCE_GONE: the plan showed an update, not a create.
+	if id != "" && p.live[id] == nil {
+		return provider.ApplyResult{}, provider.Errorf("E_RESOURCE_GONE", "fake: %s %s is gone", req.Type, id)
+	}
 	for pid, r := range p.live {
 		if id == "" && r.Tag == tag {
 			id = pid
+		}
+	}
+	// A create finds what an earlier try made by its tag. One of its name
+	// that this stack did not make is someone else's: E_OWNED.
+	if id == "" && props.Name != "" {
+		for _, pid := range slices.Sorted(maps.Keys(p.live)) {
+			r := p.live[pid]
+			var live struct {
+				Name string `json:"name"`
+			}
+			_ = json.Unmarshal(r.Props, &live)
+			if r.Type == req.Type && r.Tag != tag && live.Name == props.Name {
+				return provider.ApplyResult{}, provider.WithFix(
+					provider.Errorf("E_OWNED", "fake: a %s named %s exists as %s, and this stack did not make it", req.Type, props.Name, pid),
+					fmt.Sprintf("adopt it with { adopt: %q }, or give this one another name", pid))
+			}
 		}
 	}
 	if p.live[id] == nil {
