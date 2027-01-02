@@ -288,7 +288,7 @@
 
   // readOptions reads a declaration's third argument, in the only forms it
   // takes. dependsOn becomes deps; the rest travels to Go as options.
-  const OPTION_NAMES = ["dependsOn", "protect", "retain", "renamedFrom", "timeouts"];
+  const OPTION_NAMES = ["dependsOn", "protect", "retain", "renamedFrom", "timeouts", "retry"];
   const OPERATIONS = ["create", "update", "delete"];
   const plainObject = (v) => !lab(v) && typeof v === "object" && v !== null && !Array.isArray(v);
   function readOptions(type, key, o, deps) {
@@ -331,6 +331,13 @@
           if (Object.keys(t).length > 0) out[k] = t;
           break;
         }
+        case "retry": {
+          // { attempts: n } or n: tries, the first one included.
+          const n = plainObject(v) && Object.keys(v).every((x) => x === "attempts") ? v.attempts : v;
+          if (!Number.isInteger(n) || n < 1 || n > 50) fail("E_OPTION", `retry of ${key} is { attempts: n } or n, a whole number of tries from 1 to 50`);
+          if (n > 1) out[k] = { attempts: n };
+          break;
+        }
       }
     }
     return out;
@@ -339,7 +346,8 @@
   // program's, so a declaration that is otherwise the same is a mark.
   const marked = (opts, row) =>
     !!opts.protect !== !!row.protect || !!opts.retain !== !!row.retain ||
-    nativeStringify(opts.timeouts ?? {}) !== nativeStringify(row.timeouts ?? {});
+    nativeStringify(opts.timeouts ?? {}) !== nativeStringify(row.timeouts ?? {}) ||
+    (opts.retry?.attempts ?? 0) !== (row.attempts ?? 0);
 
   const declared = new Set();
   // renamed maps each renamedFrom key to the key that took it.
