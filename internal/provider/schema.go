@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -31,6 +32,20 @@ type Schema struct {
 	Config Fields          `json:"config,omitempty"`
 	Types  map[string]Type `json:"types"`
 	Reads  map[string]Read `json:"reads,omitempty"`
+	// Transient are the error codes, such as "E_RATE_LIMITED", that may
+	// pass if the call is tried again. A resource's retry option tries
+	// again only these, and its type's own.
+	Transient []string `json:"transient,omitempty"`
+}
+
+// IsTransient reports whether code is transient for the type with the full
+// name typ: the provider's or the type's Transient lists it.
+func (s Schema) IsTransient(typ, code string) bool {
+	if code == "" {
+		return false
+	}
+	t, _ := s.TypeOf(typ)
+	return slices.Contains(s.Transient, code) || slices.Contains(t.Transient, code)
 }
 
 // Type is one resource type.
@@ -40,6 +55,9 @@ type Type struct {
 	// Timeouts are how long each operation on the type may take, unless a
 	// resource's timeouts option says otherwise.
 	Timeouts Timeouts `json:"timeouts,omitzero"`
+	// Transient adds error codes the type's calls may pass on a retry to
+	// the provider's.
+	Transient []string `json:"transient,omitempty"`
 }
 
 // DefaultTimeout bounds one provider call that no timeout names.
@@ -228,11 +246,15 @@ func ParseSchema(data []byte) (Schema, error) {
 	return s, s.Check()
 }
 
-var validName = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+var (
+	validName = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+	codeName  = regexp.MustCompile(`^E_[A-Z0-9_]+$`)
+)
 
 // Check reports the first problem with the schema: a name that is not a
 // lowercase identifier, a field with no type, an echo that names no string
-// prop, or a timeout that is not a duration.
+// prop, a timeout that is not a duration, or a transient code that is not
+// an E_ code.
 func (s Schema) Check() error {
 	if !validName.MatchString(s.Name) {
 		return fmt.Errorf("schema: name %q must be a lowercase identifier, such as \"slicer\"", s.Name)
@@ -248,11 +270,25 @@ func (s Schema) Check() error {
 	if err := check("config", s.Config); err != nil {
 		return err
 	}
+	codes := func(where string, list []string) error {
+		for _, c := range list {
+			if !codeName.MatchString(c) {
+				return fmt.Errorf("schema: %stransient code %q is not an error code, such as \"E_RATE_LIMITED\"", where, c)
+			}
+		}
+		return nil
+	}
+	if err := codes("", s.Transient); err != nil {
+		return err
+	}
 	for name, t := range s.Types {
 		if err := check(name+".props", t.Props); err != nil {
 			return err
 		}
 		if err := check(name+".outputs", t.Outputs); err != nil {
+			return err
+		}
+		if err := codes(name+" ", t.Transient); err != nil {
 			return err
 		}
 		if err := t.Timeouts.Check(); err != nil {
