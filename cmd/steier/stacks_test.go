@@ -171,3 +171,28 @@ export const peer = steier.stage === "dev" ? steier.outputs(".", { stage: "prod"
 `)
 	e.want(1, []string{"plan"}, "E_STACK_CYCLE", "solo@dev reads its own outputs")
 }
+
+// TestSecretOutputsStayInTheirStack: an output that holds a secret handle
+// is recorded as the handle, and another stack reading it is
+// E_SECRET_OUTPUT. Its other outputs read as usual.
+func TestSecretOutputsStayInTheirStack(t *testing.T) {
+	e := &e2e{t: t, bin: buildSteier(t), dir: filepath.Join(t.TempDir(), "solo"), journals: t.TempDir(),
+		env: []string{"STEIER_SECRET_DB=s3cr3t-value"}}
+	e.want(0, []string{"init"}, "initialized project solo")
+	e.want(0, []string{"stage", "new", "prod"}, "created stage prod")
+	e.write("steier.js", `export const name = "solo-" + steier.stage
+export const dbUrl = steier.stage === "prod" ? `+"`postgres://app:${steier.secret(\"db\")}@db/app`"+` : steier.outputs(".", { stage: "prod" }).name
+`)
+	e.want(0, []string{"apply", "--stage", "prod"}, "converged")
+	if st := e.read(".steier/stages/prod/state.json"); !strings.Contains(st, `"$secret": "secret:db"`) || strings.Contains(st, "s3cr3t-value") {
+		t.Fatalf("prod's state should hold the handle and never the value:\n%s", st)
+	}
+	e.want(0, []string{"apply"}, `"dbUrl":"solo-prod"`)
+	e.write("steier.js", `export const name = "solo-" + steier.stage
+export const dbUrl = steier.stage === "prod" ? `+"`postgres://app:${steier.secret(\"db\")}@db/app`"+` : steier.outputs(".", { stage: "prod" }).dbUrl
+`)
+	e.want(1, []string{"plan"}, "E_SECRET_OUTPUT at steier.js:2", "output dbUrl of .@prod holds a secret handle")
+	if strings.Contains(e.seen.String(), "s3cr3t-value") {
+		t.Fatal("the secret's value reached the output")
+	}
+}
