@@ -153,6 +153,8 @@ export function rewrite(src, file) {
   // What the file imports and exports, so steier can confine a provider's
   // components to its folder and name them without running them.
   const imports = [], exports = [], exportAll = [];
+  // defaultAt is where the file's default export is, if it has one.
+  let defaultAt;
   const at = (n) => `${file}:${n.loc.start.line}:${n.loc.start.column + 1}`;
   const exportName = (n) => (n.type === "Literal" ? n.value : n.name);
   let consts = null, bound = null;
@@ -168,15 +170,19 @@ export function rewrite(src, file) {
         imports.push({ spec: n.source.value, at: at(n) });
         if (n.exported) exports.push(exportName(n.exported));
         else exportAll.push(n.source.value);
+        if (n.exported && exportName(n.exported) === "default") defaultAt ??= at(n);
         break;
       case "ExportNamedDeclaration":
         if (n.source) imports.push({ spec: n.source.value, at: at(n) });
-        for (const s of n.specifiers) exports.push(exportName(s.exported));
+        for (const s of n.specifiers) {
+          exports.push(exportName(s.exported));
+          if (exportName(s.exported) === "default") defaultAt ??= at(s);
+        }
         if (n.declaration?.id) exports.push(n.declaration.id.name);
         for (const d of n.declaration?.declarations ?? []) exports.push(...Object.keys(patternNames(d.id)));
         break;
       case "ExportDefaultDeclaration":
-        exports.push("default"); break;
+        exports.push("default"); defaultAt ??= at(n); break;
       case "IfStatement": case "WhileStatement": case "DoWhileStatement": case "ConditionalExpression":
         wrap(n.test, "test"); edits++; break;
       case "ForStatement":
@@ -265,5 +271,5 @@ export function rewrite(src, file) {
     if (w) { out += w.t; i = w.e; }
   }
   out += src.slice(i);
-  return { code: out, edits, providers, imports, exports, exportAll };
+  return { code: out, edits, providers, imports, exports, exportAll, defaultAt };
 }

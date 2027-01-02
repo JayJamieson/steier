@@ -64,7 +64,13 @@ fake.dns.Record("r", { name: steier.stage, value: a.hash })
 func TestRuleBreaksStopThePass(t *testing.T) {
 	leakcheck.Check(t)
 	for src, code := range map[string]string{
-		`steier.asset("missing.txt")`:                                                                                                   "E_ASSET_MISSING",
+		`steier.asset("missing.txt")`: "E_ASSET_MISSING",
+		`export default [1]`:          "E_OUTPUTS",
+		`export default "x"`:          "E_OUTPUTS",
+		`export default new Map()`:    "E_OUTPUTS",
+		`export default steier.provider("./fake").s3.Bucket("b", {})`:                                                                   "E_OUTPUTS",
+		`export const a = 1; export default { a: 2 }`:                                                                                   "E_OUTPUTS",
+		`export const a = 1; export default { b: 2 }`:                                                                                   "",
 		`steier.provider("./fake").s3.Bucket("b", { nme: 1 })`:                                                                          "E_UNKNOWN_PROP",
 		`steier.provider("./fake").s3.Nope("b", {})`:                                                                                    "E_UNKNOWN_TYPE",
 		`steier.provider("./fake", { regon: "x" })`:                                                                                     "E_UNKNOWN_PROP",

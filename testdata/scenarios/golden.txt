@@ -498,3 +498,13 @@
       create  fake.s3.Bucket:assets props={}  (steier.js:3)
       E_NO_WITH at steier.js:4: fake.with(...) makes no instance: an instance's config is what its steier.provider call gives it
         fix: declare another instance with that config: call steier.provider again with fake's source and { ...its config, region: "us-west-2" }
+== 91-outputs-default
+   expect: E_OUTPUTS at line 5, after both buckets: the default export is a list, not an object of outputs. 
+      create  fake.s3.Bucket:a props={}  (steier.js:3)
+      create  fake.s3.Bucket:b props={}  (steier.js:4)
+      E_OUTPUTS at steier.js:5: the default export of steier.js is a list, not an object of outputs
+        fix: outputs are named exports, such as export const url = ..., or the members of an object a default export gives
+== 92-outputs-default-object
+   expect: complete. The default export's members are outputs beside the named export stage: arn pending, and name known from its echo. 
+      create  fake.s3.Bucket:a props={"name":"a"}  (steier.js:3)
+      complete, outputs={"outputs":{"stage":"dev","arn":{"$pending":"fake.s3.Bucket:a.arn"},"name":"a"},"deps":["fake.s3.Bucket:a"]}

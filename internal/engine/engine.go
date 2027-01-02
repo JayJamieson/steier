@@ -461,6 +461,7 @@ func (e *Engine) rewriteAll(ctx context.Context, dir string) (fstest.MapFS, []ca
 	m := fstest.MapFS{}
 	var calls []call
 	var imports []rewrite.Import // each file's, with Spec from the project
+	var defaultAt string         // where the entry's default export is
 	folders := []string{componentMount}
 	err := filepath.WalkDir(dir, func(file string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -490,6 +491,9 @@ func (e *Engine) rewriteAll(ctx context.Context, dir string) (fstest.MapFS, []ca
 		if err != nil {
 			return err
 		}
+		if rel == EntryFile {
+			defaultAt = res.DefaultAt
+		}
 		for _, imp := range res.Imports {
 			if !imp.Dynamic {
 				imports = append(imports, rewrite.Import{Spec: path.Join(path.Dir(rel), imp.Spec), At: imp.At})
@@ -513,7 +517,8 @@ func (e *Engine) rewriteAll(ctx context.Context, dir string) (fstest.MapFS, []ca
 			}
 		}
 	}
-	m["__entry.js"] = &fstest.MapFile{Data: []byte(`import * as ns from "./` + EntryFile + `"; __steierOutputs(ns);`)}
+	at, _ := json.Marshal(defaultAt)
+	m["__entry.js"] = &fstest.MapFile{Data: []byte(`import * as ns from "./` + EntryFile + `"; __steierOutputs(ns, ` + string(at) + `);`)}
 	return m, calls, nil
 }
 

@@ -79,7 +79,7 @@ A read, such as `slicer.groups.getGroup({ name: "vm" })`, asks the provider abou
 
 ## Outputs
 
-Every `export` of `steier.js` is an output of the stack. `plan` and `apply` print them, and an apply that converges saves them in the stage's state, where other stacks read them. `steier status` shows them.
+Every named `export` of `steier.js` is an output of the stack, such as `export const url = web.url`. A default export that is an object adds each of its members as an output, as `export default { url, policy }` does. Any other default export, such as a list, or a member with the name of a named export, is `E_OUTPUTS` at the export. `plan` and `apply` print them, and an apply that converges saves them in the stage's state, where other stacks read them. `steier status` shows them.
 
 ## Other stacks
 
@@ -124,6 +124,7 @@ Every error steier reports is `{ code, at, message, fix }`. `at` is the file and
 | `E_ID_DERIVED` | A resource's or component's ID is built from a resource output. | key the resource by a literal, an index or a value known at plan |
 | `E_DUPLICATE_KEY` | Two resources share a key. | give one of them another ID, or put one in a steier.component |
 | `E_OPTION` | A resource's options name an option there is not, or give one in another form. `steier.outputs` without its stage, or with a path or stage not in its form. | write the option in the form the reference shows |
+| `E_OUTPUTS` | The default export of `steier.js` is not an object of outputs, such as a list, or one of its members has the name of a named export. | export each output by name, such as export const url = ..., or export default an object of them |
 | `E_ASSET_MISSING` | `steier.asset` names a file that does not exist in the project. | fix the path, from the project's directory |
 | `E_RENAME` | A `renamedFrom` cannot move its row: both keys have one, the old key is still declared, or two resources name it. | name the old key in one renamedFrom, and stop declaring it |
 | `E_RECREATE_AMBIGUOUS` | A plan deletes a resource of a type its schema marks `stateful`, such as a VM, while it creates one of the same type and props under another key. | add renamedFrom with the old key to keep it, or apply the delete and the create apart |

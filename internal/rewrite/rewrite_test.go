@@ -149,4 +149,16 @@ import("./lazy.js")
 	if len(res.ExportAll) != 1 || res.ExportAll[0] != "./all.js" {
 		t.Errorf("exportAll = %v", res.ExportAll)
 	}
+	if res.DefaultAt != "providers/site/components.js:8:1" {
+		t.Errorf("the default export is at %q", res.DefaultAt)
+	}
+	for src, want := range map[string]string{"const a = 1\nexport { a as default }": "m.js:2:10", "export * as default from \"./x.js\"": "m.js:1:1", "export const a = 1": ""} {
+		res, err := r.Rewrite(ctx, src, "m.js")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.DefaultAt != want {
+			t.Errorf("%s: the default export is at %q, want %q", src, res.DefaultAt, want)
+		}
+	}
 }

@@ -115,6 +115,9 @@ type Result struct {
 	// and ExportAll the modules it re-exports with export * from.
 	Exports   []string `json:"exports"`
 	ExportAll []string `json:"exportAll"`
+	// DefaultAt is where the file's default export is, as file:line:col,
+	// or empty when it has none.
+	DefaultAt string `json:"defaultAt,omitempty"`
 }
 
 // Import is a module a file names. Spec is empty for an import() whose

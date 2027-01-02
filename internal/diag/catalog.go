@@ -50,6 +50,8 @@ var catalog = []Entry{
 		Fix: "give one of them another ID, or put one in a steier.component"},
 	{Code: "E_OPTION", When: "A resource's options name an option there is not, or give one in another form. `steier.outputs` without its stage, or with a path or stage not in its form.",
 		Fix: "write the option in the form the reference shows"},
+	{Code: "E_OUTPUTS", When: "The default export of `steier.js` is not an object of outputs, such as a list, or one of its members has the name of a named export.",
+		Fix: "export each output by name, such as export const url = ..., or export default an object of them"},
 	{Code: "E_ASSET_MISSING", When: "`steier.asset` names a file that does not exist in the project.",
 		Fix: "fix the path, from the project's directory"},
 

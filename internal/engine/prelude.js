@@ -927,9 +927,31 @@
   guard(Object, "is", "Object.is compares it by identity");
 
   globalThis.__d = __d;
-  globalThis.__steierOutputs = (ns) => {
+  // __steierOutputs records the stack's outputs: the entry's named exports,
+  // and the members of its default export, which is an object of them if
+  // it is there. defaultAt is where the default export is.
+  globalThis.__steierOutputs = (ns, defaultAt) => {
+    const all = {};
+    for (const k of Object.keys(ns)) if (k !== "default") all[k] = ns[k];
+    if (Object.hasOwn(ns, "default")) {
+      const at = defaultAt ? defaultAt.replace(/:\d+$/, "") : undefined;
+      const fix = "outputs are named exports, such as export const url = ..., or the members of an object a default export gives";
+      const d = ns.default, i = lab(d);
+      const members = i
+        ? (i.kind === "known" && isObj(i.value) && !Array.isArray(i.value) ? d : undefined)
+        : (typeof d === "object" && d !== null && [Object.prototype, null].includes(Object.getPrototypeOf(d)) ? d : undefined);
+      if (members === undefined) {
+        const what = i ? (i.kind === "record" ? "a resource" : i.kind === "secret" ? "a secret handle" : i.kind === "known" ? givenAs[kindOf(i.value)] ?? "a value" : "a value known only after apply")
+          : Array.isArray(d) ? "a list" : isObj(d) && typeof d !== "function" ? "an object that is not plain data" : givenAs[kindOf(d)] ?? "a value";
+        fail("E_OUTPUTS", `the default export of steier.js is ${what}, not an object of outputs`, at, fix);
+      }
+      for (const k of Object.keys(members)) {
+        if (Object.hasOwn(all, k)) fail("E_OUTPUTS", `${k} is both a named export of steier.js and a member of its default export`, at, fix);
+        all[k] = members[k];
+      }
+    }
     const deps = new Set(), out = {};
-    for (const k of Object.keys(ns)) out[k] = ser(ns[k], deps);
+    for (const k of Object.keys(all)) out[k] = ser(all[k], deps);
     __outputs(nativeStringify({ outputs: out, deps: [...deps].sort() }));
   };
 })();
