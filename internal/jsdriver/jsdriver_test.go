@@ -51,6 +51,15 @@ export async function read({ config, args }) {
   }
   if (args.what === "escape") return await fs.sha256("../outside");
   if (args.what === "folder") return { hash: await fs.sha256("site"), files: await fs.list("./site"), file: await fs.list("in.txt").catch((e) => e.code) };
+  if (args.what === "linked") {
+    const code = (e) => e.code ?? String(e);
+    return {
+      stat: await fs.stat("link").catch(code),
+      upload: await request({ method: "PUT", url: config.url + "/file", headers: auth(config), body: { file: "link" }, response: "text" }).then(() => "sent", code),
+      download: await request({ url: config.url + "/file", headers: auth(config), response: { file: "linkdir/got.txt" } }).then(() => "written", code),
+    };
+  }
+  if (args.what === "named") return await fs.list("named");
   if (args.what === "down") return await request({ url: "http://127.0.0.1:1/" });
   return (await request({ url: config.url + "/text", headers: auth(config), body: { $join: ["k=", config.token] } })).body;
 }
@@ -179,6 +188,23 @@ func TestFolderProviderOverHTTP(t *testing.T) {
 	wantFolder := `{"hash":"` + hash + `","files":[{"path":"css/a.css","size":3},{"path":"index.html","size":9}],"file":"E_FS"}`
 	if v, err := read("folder"); err != nil || v != wantFolder {
 		t.Errorf("folder = %s, %v\nwant     %s", v, err, wantFolder)
+	}
+	// A symlink cannot lead steier:fs or steier:http out of the project.
+	outside := t.TempDir()
+	_ = os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("not yours"), 0o644)
+	_ = os.Symlink(filepath.Join(outside, "secret.txt"), filepath.Join(project, "link"))
+	_ = os.Symlink(outside, filepath.Join(project, "linkdir"))
+	if v, err := read("linked"); err != nil || strings.Contains(v, "sent") || strings.Contains(v, "written") || strings.Contains(v, "exists") {
+		t.Errorf("through symlinks out of the project = %s, %v", v, err)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "got.txt")); err == nil {
+		t.Error("a download was written outside the project")
+	}
+	// What steier:fs returns is redacted, a file's name included.
+	_ = os.MkdirAll(filepath.Join(project, "named"), 0o755)
+	_ = os.WriteFile(filepath.Join(project, "named", "hunter2.txt"), []byte("x"), 0o644)
+	if v, err := read("named"); err != nil || v != `[{"path":"***.txt","size":1}]` {
+		t.Errorf("a listed name holding a secret = %s, %v", v, err)
 	}
 	if _, err := read("down"); err == nil || !strings.Contains(err.Error(), "connection refused") {
 		t.Errorf("a network error should reject: %v", err)

@@ -216,7 +216,7 @@ await fs.list("site")             // a folder's files, at any depth: [{ path: "c
 await fs.stat("out/page.html")    // { exists, size, isDir }, or { exists: false }
 ```
 
-Paths are relative to the project directory and must stay inside it. `sha256` and `list` also keep to it through a symlink. Other failures throw a `HostError` with code `E_FS`. Drivers write files only through `request`'s `response: { file }`.
+Paths are relative to the project directory and must stay inside it. Every function of `steier:fs` and `steier:http` keeps to it through a symlink too, reading and writing, and what `steier:fs` returns, a listed file name or an error, passes through the secret redactor. Other failures throw a `HostError` with code `E_FS`. Drivers write files only through `request`'s `response: { file }`.
 
 ### Assets
 
