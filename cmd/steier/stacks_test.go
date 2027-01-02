@@ -163,13 +163,20 @@ export const peer = steier.stage === "dev" ? steier.outputs(".", { stage: "prod"
 	e.want(0, []string{"apply", "--stage", "prod"}, `"peer":null`)
 	e.want(0, []string{"plan"}, "reads .@prod: name", `"peer":"solo-prod"`)
 	e.want(0, []string{"apply"}, `"peer":"solo-prod"`)
+	e.want(0, []string{"status", "--stage", "prod"}, "read by .@dev (solo@dev): name")
 	e.want(1, []string{"destroy", "--stage", "prod"}, "E_HAS_CONSUMERS", "solo@dev (.) read this stack's outputs")
 	e.want(1, []string{"stage", "rm", "prod"}, "E_HAS_CONSUMERS", "solo@dev (.) read stage prod")
-	e.want(0, []string{"destroy"}, "destroyed")
-	e.want(0, []string{"destroy", "--stage", "prod"}, "destroyed")
+
 	e.write("steier.js", `export const name = steier.outputs(".", { stage: steier.stage }).name
 `)
 	e.want(1, []string{"plan"}, "E_STACK_CYCLE", "solo@dev reads its own outputs")
+
+	// Removing dev removes its record from prod.
+	e.want(0, []string{"stage", "rm", "dev"}, "removed stage dev")
+	if st := e.read(".steier/stages/prod/state.json"); strings.Contains(st, `"consumers"`) {
+		t.Errorf("stage rm dev left its record in prod:\n%s", st)
+	}
+	e.want(0, []string{"destroy", "--stage", "prod"}, "destroyed")
 }
 
 // TestSecretOutputsStayInTheirStack: an output that holds a secret handle
