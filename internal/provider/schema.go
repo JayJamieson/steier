@@ -161,6 +161,10 @@ type Field struct {
 	// SecretOK (props): the prop may hold a secret handle, alone or joined
 	// with text. Decode it into Text. Any other prop refuses one.
 	SecretOK bool `json:"secretOk,omitempty"`
+	// WriteOnly (props): the platform takes the prop and never gives it
+	// back, so an import cannot report it. An adoption takes the
+	// program's value for it.
+	WriteOnly bool `json:"writeOnly,omitempty"`
 	// Echo (outputs): the output equals the named string prop, so it is
 	// known at plan time.
 	Echo string `json:"echo,omitempty"`
@@ -253,8 +257,8 @@ var (
 
 // Check reports the first problem with the schema: a name that is not a
 // lowercase identifier, a field with no type, an echo that names no string
-// prop, a timeout that is not a duration, or a transient code that is not
-// an E_ code.
+// prop, a timeout that is not a duration, a transient code that is not an
+// E_ code, or writeOnly on a field that is not a prop.
 func (s Schema) Check() error {
 	if !validName.MatchString(s.Name) {
 		return fmt.Errorf("schema: name %q must be a lowercase identifier, such as \"slicer\"", s.Name)
@@ -263,6 +267,9 @@ func (s Schema) Check() error {
 		for _, f := range fs {
 			if f.Type == "" {
 				return fmt.Errorf("schema: %s.%s has no type", where, f.Name)
+			}
+			if f.WriteOnly && !strings.HasSuffix(where, ".props") {
+				return fmt.Errorf("schema: %s.%s is writeOnly, which only a prop can be", where, f.Name)
 			}
 		}
 		return nil
