@@ -9,10 +9,10 @@
     "vm.VM": {
       "props": {
         "group": { "type": "string", "replace": true },
-        "cpus": { "type": "number", "replace": true },
-        "ramGb": { "type": "number", "replace": true },
+        "cpus": { "type": "number", "replace": true, "writeOnly": true },
+        "ramGb": { "type": "number", "replace": true, "writeOnly": true },
         "tags": { "type": "list", "replace": true },
-        "userdata": { "type": "string", "replace": true }
+        "userdata": { "type": "string", "replace": true, "writeOnly": true }
       },
       "outputs": { "hostname": { "type": "string" }, "ip": { "type": "string" }, "group": { "type": "string" } }
     },

@@ -118,3 +118,41 @@ func TestSlicerProvider(t *testing.T) {
 		t.Errorf("a missing group = %q (%s)", err, provider.Code(err))
 	}
 }
+
+// TestSlicerImport adopts a VM steier did not create, by its hostname.
+func TestSlicerImport(t *testing.T) {
+	leakcheck.Check(t)
+	fake := slicertest.Start(t, "tok-123")
+	p, err := jsdriver.Load(filepath.Join("..", "..", "providers", "slicer"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	env := provider.Env{Project: "lab", Stage: "dev", Dir: t.TempDir(), Secrets: provider.StaticSecrets{"slicer_token": "tok-123"}}
+	config := json.RawMessage(`{"url":"` + fake.Socket + `","token":{"$secret":"secret:slicer_token"}}`)
+	host := fake.AddVM("vm", "role=db", "steier=other/dev/slicer.vm.VM:db")
+	imp := func(typ, physical string) (provider.ImportResult, error) {
+		return p.Import(ctx, provider.ImportRequest{Env: env, Type: typ, Key: typ + ":db", Config: config, Physical: physical})
+	}
+	got, err := imp("slicer.vm.VM", host)
+	if err != nil || got.Physical != host || string(got.Props) != `{"tags":["role=db"]}` || string(got.Outputs) != `{"hostname":"vm-1","ip":"192.168.137.2","group":"vm"}` {
+		t.Errorf("import = %+v %s %s, %v", got, got.Props, got.Outputs, err)
+	}
+	if _, err := imp("slicer.vm.VM", "vm-9"); provider.Code(err) != "E_NOT_FOUND" {
+		t.Errorf("import of no VM = %v", err)
+	}
+	if _, err := imp("slicer.vm.File", host+":/etc/hosts"); provider.Code(err) != "E_NO_IMPORT" {
+		t.Errorf("import of a file = %v", err)
+	}
+
+	// The adopted VM has no tag of this stage, so refresh and an update find
+	// it by its hostname.
+	prior := provider.Prior{Physical: host, Config: config, Props: got.Props, Outputs: got.Outputs}
+	if r, err := p.Refresh(ctx, provider.RefreshRequest{Env: env, Type: "slicer.vm.VM", Key: "slicer.vm.VM:db", Prior: prior}); err != nil || !r.Exists || len(r.Drift) != 0 {
+		t.Errorf("refresh of the adopted VM = %+v, %v", r, err)
+	}
+	res, err := p.Apply(ctx, provider.ApplyRequest{Env: env, Op: provider.Update, Type: "slicer.vm.VM", Key: "slicer.vm.VM:db", Config: config, Props: got.Props, Prior: &prior})
+	if err != nil || res.Physical != host || len(fake.VMs()) != 1 {
+		t.Errorf("an update of the adopted VM = %+v, %v, VMs %v", res, err, fake.VMs())
+	}
+}
