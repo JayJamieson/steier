@@ -38,7 +38,7 @@
  └────────────────────────────────────────────────┘
 ```
 
-A source is a folder of the project, or a remote one that `steier lock` pinned (see "Providers from elsewhere"). The engine talks to providers through one Go interface, `internal/provider.Provider`. Its only production implementation is `internal/jsdriver`, which runs a provider folder. Tests use a small Go implementation, `internal/fakeprovider`, through the same interface.
+A source is a folder of the project, or a remote one that `steier lock` pinned (see "Providers from elsewhere"). A provider folder may also hold `components.js`, which runs in the plan sandbox with the program (see "Components run with the program"). The engine talks to providers through one Go interface, `internal/provider.Provider`. Its only production implementation is `internal/jsdriver`, which runs a provider folder. Tests use a small Go implementation, `internal/fakeprovider`, through the same interface.
 
 ## One pass of the program
 
@@ -115,6 +115,20 @@ Each Apply and Delete a change makes runs within its resource's limits:
 A plan's reads and imports are not in the fingerprint: apply runs them again. When an import finds the thing changed since the plan, the adoption may need an update or a replace the plan did not show, and the branch check stops the run before it.
 
 At a terminal, `apply` without `--plan` shows the plan, asks, and then holds the run to what it showed in the same way.
+
+## Components run with the program
+
+```text
+ providers/notes/components.js      rewritten like a program file, as are the folder's modules it imports
+   import "./lib/list.js"           → .providers/notes/lib/list.js in the plan sandbox's module FS
+   import "../../steier.js"         → E_IMPORT: an import stays inside the provider's folder
+   steier.provider(...)             → E_PROVIDER_SOURCE: a component uses the instances its caller passes
+ __entry.js                         imports every provider's components.js, then steier.js
+ notes.Thread("launch", args)       → steier.component("launch", () => Thread("launch", args, notes))
+ locations                          .providers/notes/ reads as providers/notes/, or as the fetched source
+```
+
+A provider's components run in the plan sandbox, not in a driver sandbox, because they declare resources: cuts, pending values and the secret rules apply inside them exactly as in the program. A fetched provider's components come from the cache folder its pin loads. The saved plan's fingerprint covers them twice, in the rewritten source and in the provider folder's digest.
 
 ## Providers from elsewhere
 

@@ -1,11 +1,12 @@
 # Writing a provider
 
-A provider is a folder with two files:
+A provider is a folder with two files, and may have a third:
 
 ```text
 providers/notes/
-  schema.json   what the provider offers: its name, config, types and reads
-  driver.js     an ES module that does the work
+  schema.json     what the provider offers: its name, config, types and reads
+  driver.js       an ES module that does the work
+  components.js   optional: an ES module whose exports are components (see Components)
 ```
 
 A program loads it by its source, here a folder of the project:
@@ -15,7 +16,7 @@ const notes = steier.provider("./providers/notes", { url: "https://notes.example
 notes.note.Note("welcome", { title: "Welcome", body: "hello" })
 ```
 
-The path is relative to the file that calls `steier.provider`, and starts with `./` or `../`. steier reads every source before it runs the program, opens each folder once, and names the provider by the `name` in its `schema.json`. A folder of the project is whatever is in it, with no pin. A saved plan records a digest of every file in the folder, so `apply --plan` refuses the plan if a provider changed since (`E_PLAN_STALE`).
+The path is relative to the file that calls `steier.provider`, and starts with `./` or `../`. steier reads every source before it runs the program, opens each folder once, and names the provider by the `name` in its `schema.json`. A folder of the project is whatever is in it, with no pin. A saved plan records a digest of every file in the folder, `components.js` included, so `apply --plan` refuses the plan if a provider changed since (`E_PLAN_STALE`).
 
 A provider can also come from a folder of a GitHub repository at a ref, or from an https archive. `steier lock` pins each such source in `steier.lock`, and `docs/reference.md` lists the forms. The state records where each provider came from, with its pin, so `destroy` and `refresh` still reach a provider the program no longer names. Keep a local folder until its resources are gone. A remote one is fetched again by the pin the state recorded.
 
@@ -68,6 +69,7 @@ The flags on a field are:
 | `replace` | props | A change to this prop deletes the resource and creates it again. |
 | `secret` | props, config | The field takes a secret handle and refuses a literal (`E_SECRET_LITERAL`). |
 | `secretOk` | props, config | The field may hold a secret handle, alone or joined with text. Any other field refuses one (`E_SECRET_LEAK`). |
+| `required` | config | A type or read of an instance whose config lacks the field is `E_PROVIDER_NEEDS_CONFIG`. The instance's components work without it. |
 | `writeOnly` | props | The platform takes the prop and never gives it back, as a password. An adoption takes the program's value for it, and `import` leaves it out. |
 | `echo` | outputs | The output equals the named string prop, so the planner knows it before apply. |
 | `stable` | outputs | An update leaves the output unchanged, so it stays known while its resource updates. |
@@ -108,6 +110,36 @@ export { importThing as import }   // import is reserved, so export it by this n
 - A thrown `Error` fails the call with its message. Set its `name` to an `E_` code, such as `E_NOT_FOUND`, and steier reports that code. A code the schema lists as `transient` is tried again when the resource has a `retry` option.
 
 The driver may import other modules in its folder and nothing outside it. Each call runs in a new ajar sandbox that is closed before the call returns, so a driver keeps no state between calls. The sandbox has ajar's core platform (`console`, `URL`, `TextEncoder`, timers, `crypto.getRandomValues` and the like), `steier:http` and `steier:fs`. It has no other network or file access. A call may run for up to 20 minutes, or for the type's timeout or the resource's `timeouts` option when one is set. A call past it stops, wherever it is, and fails with `E_TIMEOUT`.
+
+## Components
+
+A component is a function that declares a group of resources. A provider ships its components in `components.js`, and a program calls them on an instance of the provider, as it calls a type:
+
+```js
+// providers/notes/components.js
+import { listOf } from "./lib/list.js"
+
+export function Thread(id, { title, posts }, notes) {
+  const ids = posts.map((body, n) => notes.note.Note(`post-${n + 1}`, { title: `${title} ${n + 1}`, body }).id)
+  return notes.note.Note("index", { title, body: listOf(ids) }).id
+}
+```
+
+```js
+// steier.js
+const notes = steier.provider("./providers/notes", { url: "https://notes.example", token: steier.secret("notes_token") })
+export const launch = notes.Thread("launch", { title: "Launch", posts: ["plan", "go"] })
+```
+
+- Every export of `components.js` is a component, named by its export name, and must be a function. `export * from` counts. A default export, an export named `then` or one named like a service of the provider's types and reads, such as `note` here, is `E_PROVIDER_LOAD`: `notes.note` would be ambiguous.
+- A component takes the ID first, one object of arguments second, and the instance it was called on third. steier runs it as `steier.component(id, ...)` runs its function, so every key it declares starts with `<id>/`: `notes.note.Note:launch/index`. What it returns is what the call returns.
+- The third argument lets a component declare its own provider's types, reads and other components, with the caller's config. Everything else comes in the arguments, other providers' instances included: a component loads no provider, and `steier.provider` in `components.js` or a module it imports is `E_PROVIDER_SOURCE`.
+- Each instance of the provider has the components, and two providers may each have a component of one name, since each hangs off its own instances.
+- `components.js` may import the folder's other modules by a path starting with `./` or `../`, and nothing outside the folder, with import declarations only. Anything else is `E_IMPORT`.
+
+A component is program code, not driver code. steier rewrites `components.js` and what it imports as it rewrites the program's files, and runs them in the plan sandbox with the program. The program's rules hold inside a component: a pending value flows through it, a decision on one is a cut, a secret handle goes only to `secret` and `secretOk` fields, and the clock and `Math.random` are refused. A component has no `steier:http` or `steier:fs`, and no driver runs it. An error inside one names its file and line in the provider folder: `providers/notes/components.js:13` for a folder of the project, `github.com/acme/infra/notes@v1/components.js:13` for a fetched one.
+
+A provider may offer only components: a `schema.json` with a name and nothing else, a `components.js`, and no `driver.js`. A program loads it with its source alone, `steier.provider("./providers/blog")`, and config for it is `E_PROVIDER_NO_CONFIG`. Its components declare the types of the instances the caller passes them.
 
 ## Idempotency
 
@@ -184,6 +216,6 @@ Paths are relative to the project directory and must stay inside it. Other failu
 
 ## Checking a provider
 
-- `steier schema` lists the providers the program names, with their sources, pins, types and reads. `steier schema notes.note.Note` prints one type. The list comes from reading the `steier.provider` sources, without running the program.
+- `steier schema` lists the providers the program names, with their sources, pins, types, reads and components. `steier schema notes.note.Note` prints one type, and `steier schema notes.Thread` names a component's file. The list comes from reading the `steier.provider` sources and each `components.js`, without running the program.
 - With `STEIER_JOURNAL_DIR` set, each driver call writes an ajar journal of everything that crossed into and out of its sandbox. Search it for a secret's value to check that the driver never sees one.
 - To test a provider, start a fake of its API with Go's `httptest` and apply a program against it, as `TestExampleProvider` does.

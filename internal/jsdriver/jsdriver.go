@@ -3,7 +3,8 @@
 // Package jsdriver loads the JavaScript folders steier runs in ajar
 // sandboxes with its platform modules: a provider folder, with a schema.json
 // and an ES module driver.js, and a state store folder, with store.js (see
-// store.go).
+// store.go). A provider with no types and no reads needs no driver.js: it
+// offers only components, which the engine runs in the plan sandbox.
 //
 // Every call runs in a fresh sandbox that is closed before the call returns,
 // so no state leaks from one resource to the next. The driver exports four
