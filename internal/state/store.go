@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/JayJamieson/steier/internal/provider"
 )
@@ -44,10 +45,22 @@ func (f fileStore) Read(ctx context.Context) ([]byte, string, error) {
 	return b, digest(b), nil
 }
 
-// Write compares and writes without a file lock: the stage lock already
-// keeps two local runs from writing at once, so a mismatch here means the
-// file was changed by something other than a steier run holding the lock.
+// Write compares and renames under a flock of its own. The stage lock
+// keeps two runs of this stage apart, but another stack's apply writes its
+// consumer record here while this stage's run saves, and without the flock
+// one could rename over a version it never compared.
 func (f fileStore) Write(ctx context.Context, data []byte, ifVersion string) (string, error) {
+	if err := os.MkdirAll(filepath.Dir(f.path), 0o755); err != nil {
+		return "", err
+	}
+	l, err := os.OpenFile(f.path+".lock", os.O_RDWR|os.O_CREATE, 0o644)
+	if err != nil {
+		return "", err
+	}
+	defer l.Close()
+	if err := lockWait(l); err != nil {
+		return "", err
+	}
 	_, have, err := f.Read(ctx)
 	if err != nil {
 		return "", err
