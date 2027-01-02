@@ -96,7 +96,7 @@ Local files, one directory for each stage. Never commit it.
 | `state.json.lock` | An empty file that a run locks while it compares and replaces `state.json`, because another stack's apply may write to it at the same time. |
 | `secrets.json` | A JSON object of secret names to values, written by `steier secret set`. It stays local even with a state store. |
 | `lock` | The stage lock of local state. A run that changes the stage locks it with `flock`, and writes its holder into it: `{ "holder", "pid", "host", "acquired" }`. The system releases the lock when the process ends. With a state store, the lock is a lease in the stored document instead. |
-| `abort` | Written by `steier abort`. The run that holds the lock checks for it before each change. steier removes it when that run releases the lock, and when the next run takes the lock. |
+| `abort` | Written by `steier abort`. The run that holds the lock checks for it before each round of changes, before each deletion, and between the tries of a retry. Changes already running in a round finish. steier removes it when that run releases the lock, and when the next run takes the lock. |
 
 `steier stage rm` deletes the stage's directory.
 
