@@ -425,6 +425,8 @@ func (e *Engine) rewriteAll(ctx context.Context, dir string) (fstest.MapFS, []ca
 	}
 	m := fstest.MapFS{}
 	var calls []call
+	var imports []rewrite.Import // each file's, with Spec from the project
+	folders := []string{componentMount}
 	err := filepath.WalkDir(dir, func(file string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -434,6 +436,8 @@ func (e *Engine) rewriteAll(ctx context.Context, dir string) (fstest.MapFS, []ca
 				return filepath.SkipDir
 			}
 			if _, err := os.Stat(filepath.Join(file, SchemaFile)); err == nil && file != dir {
+				rel, _ := filepath.Rel(dir, file)
+				folders = append(folders, filepath.ToSlash(rel)+"/")
 				return filepath.SkipDir
 			}
 			return nil
@@ -452,8 +456,8 @@ func (e *Engine) rewriteAll(ctx context.Context, dir string) (fstest.MapFS, []ca
 			return err
 		}
 		for _, imp := range res.Imports {
-			if strings.HasPrefix(path.Join(path.Dir(rel), imp.Spec), componentMount) {
-				return provider.Errorf("E_IMPORT", "%s: %s is not a file of the project", imp.At, imp.Spec)
+			if !imp.Dynamic {
+				imports = append(imports, rewrite.Import{Spec: path.Join(path.Dir(rel), imp.Spec), At: imp.At})
 			}
 		}
 		m[rel] = &fstest.MapFile{Data: []byte(res.Code)}
@@ -464,6 +468,15 @@ func (e *Engine) rewriteAll(ctx context.Context, dir string) (fstest.MapFS, []ca
 	})
 	if err != nil {
 		return nil, nil, err
+	}
+	// A provider's modules are not the program's: its components are
+	// called on an instance.
+	for _, imp := range imports {
+		for _, f := range folders {
+			if strings.HasPrefix(imp.Spec, f) {
+				return nil, nil, provider.Errorf("E_IMPORT", "%s: %s is in a provider folder, not a module of the program. Call a provider's components on an instance of it", imp.At, imp.Spec)
+			}
+		}
 	}
 	m["__entry.js"] = &fstest.MapFile{Data: []byte(`import * as ns from "./` + EntryFile + `"; __steierOutputs(ns);`)}
 	return m, calls, nil
