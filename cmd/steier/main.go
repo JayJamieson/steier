@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/JayJamieson/steier/internal/diag"
 	"github.com/JayJamieson/steier/internal/provider"
 	"github.com/JayJamieson/steier/internal/state"
 )
@@ -213,17 +214,25 @@ func isTerminal(r io.Reader) bool {
 	return ok && isTTY(f.Fd())
 }
 
-// fail reports err, led by its code when it has one, and returns 1.
+// fail reports err, led by its code when it has one, with its fix under
+// it, and returns 1.
 func (c *cli) fail(err error) int {
 	msg, code := err.Error(), provider.Code(err)
 	if code != "" && !strings.Contains(msg, code) {
 		msg = code + ": " + msg
 	}
-	if c.json && code != "" {
-		writeJSON(c.stdout, map[string]string{"error": msg, "code": code})
+	d := diag.FromError(err, diag.Context{Stage: c.stage})
+	if c.json {
+		out := map[string]any{"error": msg, "diagnostics": []diag.Diagnostic{d}}
+		if code != "" {
+			out["code"] = code
+		}
+		writeJSON(c.stdout, out)
 		return 1
 	}
-	return c.errorf("%s", msg)
+	fmt.Fprintln(c.stderr, "steier:", strings.TrimRight(msg, "\n"))
+	fmt.Fprintln(c.stderr, "  fix:", d.Fix)
+	return 1
 }
 
 func (c *cli) errorf(format string, args ...any) int {

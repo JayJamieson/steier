@@ -17,6 +17,7 @@ import (
 
 	"github.com/JayJamieson/steier/docs"
 	"github.com/JayJamieson/steier/internal/apply"
+	"github.com/JayJamieson/steier/internal/diag"
 	"github.com/JayJamieson/steier/internal/engine"
 	"github.com/JayJamieson/steier/internal/jsdriver"
 	"github.com/JayJamieson/steier/internal/pin"
@@ -195,9 +196,7 @@ func cmdStage(ctx context.Context, c *cli, args []string) int {
 		report(c, map[string]any{"created": args[1]}, "created stage %s\n", args[1])
 	case args[0] == "rm" && len(args) == 2:
 		n, err := ws.RemoveStage(ctx, args[1], c.force)
-		if code := provider.Code(err); code != "" {
-			return c.errorf("%s: %v", code, err)
-		} else if err != nil {
+		if err != nil {
 			return c.fail(err)
 		}
 		msg := fmt.Sprintf("removed stage %s", args[1])
@@ -245,7 +244,7 @@ func cmdPlan(ctx context.Context, c *cli, args []string) int {
 		}
 	}
 	if c.json {
-		writeJSON(c.stdout, map[string]any{"plan": v, "saved": c.out})
+		writeJSON(c.stdout, map[string]any{"plan": v, "saved": c.out, "diagnostics": apply.Diagnose(v, diag.Context{Stage: c.stage})})
 		return code
 	}
 	writeView(c.stdout, v, "")
@@ -341,6 +340,13 @@ func (c *cli) finish(res apply.Result, done string, next func()) int {
 			fmt.Fprintf(c.stdout, "%s: %s\n", res.Code, res.Message)
 		} else {
 			fmt.Fprintf(c.stdout, "failed: %s\n", res.Message)
+		}
+		for _, d := range res.Diagnostics {
+			if len(res.Diagnostics) > 1 && d.Key != "" {
+				fmt.Fprintf(c.stdout, "  fix for %s: %s\n", d.Key, d.Fix)
+			} else {
+				fmt.Fprintf(c.stdout, "  fix: %s\n", d.Fix)
+			}
 		}
 	}
 	return code

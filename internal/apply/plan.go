@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/JayJamieson/steier/internal/diag"
 	"github.com/JayJamieson/steier/internal/engine"
 	"github.com/JayJamieson/steier/internal/provider"
 	"github.com/JayJamieson/steier/internal/state"
@@ -147,6 +148,43 @@ func sameJSON(a, b json.RawMessage) bool {
 	xb, _ := json.Marshal(x)
 	yb, _ := json.Marshal(y)
 	return bytes.Equal(xb, yb)
+}
+
+// fillFixes gives each rule a pass of v broke the catalog's fix for its
+// code, unless the site that found it gave one.
+func fillFixes(v *View, c diag.Context) {
+	if st := v.Stop; st != nil && st.Kind == engine.StopError && st.Fix == "" {
+		st.Fix = diag.FixFor(st.Code, c)
+	}
+	for _, pv := range v.Previews {
+		fillFixes(pv, c)
+	}
+}
+
+// Diagnose lists what v and its previews failed with, each once: a rule
+// the program broke, or an error it threw, which is E_PROGRAM.
+func Diagnose(v *View, c diag.Context) []diag.Diagnostic {
+	out := []diag.Diagnostic{}
+	seen := map[diag.Diagnostic]bool{}
+	var walk func(*View)
+	walk = func(v *View) {
+		var d diag.Diagnostic
+		switch st := v.Stop; {
+		case v.Error != "":
+			d = diag.New("E_PROGRAM", "", v.Error, "", c)
+		case st != nil && st.Kind == engine.StopError:
+			d = diag.New(st.Code, st.At, st.Message, st.Fix, c)
+		}
+		if d.Code != "" && !seen[d] {
+			seen[d] = true
+			out = append(out, d)
+		}
+		for _, pv := range v.Previews {
+			walk(pv)
+		}
+	}
+	walk(v)
+	return out
 }
 
 // quiet reports whether an action leaves the thing itself alone, so what
