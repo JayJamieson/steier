@@ -44,7 +44,7 @@
       create  fake.s3.Bucket:assets props={}  (steier.js:3)
       PLAIN CUT at steier.js:4:14: arithmetic (+) (on fake.s3.Bucket:assets.port)
 == 06b-builtin
-   expect: PLAIN CUT at line 4 (Math.min coerces the pending number). 
+   expect: PLAIN CUT at line 4 (Math.min computes from the pending number). 
       create  fake.s3.Bucket:assets props={}  (steier.js:3)
       PLAIN CUT at steier.js:4: used as a number value (on fake.s3.Bucket:assets.port)
 == 07-loop
@@ -106,14 +106,15 @@
       create  fake.dns.Record:east deps=fake.s3.Bucket:assets props={"name":"east","value":"US-EAST-1-1"}  (steier.js:6)
       complete, outputs={"outputs":{},"deps":[]}
 == 20-redeploy-builtin
-   expect: the record is created with size 443. Known gap: Math.max drops provenance, so the record does not depend on the bucket. 
-      same    fake.s3.Bucket:assets props={}  (steier.js:4)
-      create  fake.lambda.Function:api props={"size":443}  (steier.js:5)
+   expect: the function is created with size 443, and depends on the bucket: Math.max keeps where the known value came from. 
+      same    fake.s3.Bucket:assets props={}  (steier.js:3)
+      create  fake.lambda.Function:api props={"size":443}  (steier.js:4)
       complete, outputs={"outputs":{},"deps":[]}
 == 21-spread
-   expect: PLAIN CUT at line 4. Known gap: a spread of a pending object could flow as pending instead. 
+   expect: the function is created, with config pending on the endpoint's host: a spread of an object whose schema names its fields flows field by field. 
       create  fake.s3.Bucket:assets props={}  (steier.js:3)
-      PLAIN CUT at steier.js:4: its keys or a spread of it (on fake.s3.Bucket:assets.endpoint)
+      create  fake.lambda.Function:api deps=fake.s3.Bucket:assets props={"config":{"$pending":"fake.s3.Bucket:assets.endpoint.host"}}  (steier.js:5)
+      complete, outputs={"outputs":{},"deps":[]}
 == 22-component
    expect: keys are site/bucket and site/cdn-record, and the && on a pending value is a boolean cut with previews. 
       create  fake.s3.Bucket:site/bucket props={}  (steier.js:4)
@@ -134,13 +135,14 @@
         create  fake.dns.Record:site/cdn-record props={"name":"cdn","value":"slow"}  (steier.js:6)
         complete, outputs={"outputs":{"site":{"$pending":"fake.s3.Bucket:site/bucket.arn"}},"deps":["fake.s3.Bucket:site/bucket"]}
 == 23-includes
-   expect: PLAIN CUT at line 4. includes would compare a pending value by identity, so it fails closed. 
+   expect: BOOLEAN CUT at line 4 on whether the region is in the list, two previews. 
       create  fake.s3.Bucket:assets props={}  (steier.js:3)
       PLAIN CUT at steier.js:4: Array.includes compares it by identity (on fake.s3.Bucket:assets.region)
 == 24-array-join
-   expect: PLAIN CUT at line 4. Known gap: ["arn", x].join(":") could flow as a $join instead. 
+   expect: the record is created with value {"$join": ["prefix:", pending arn]}, as a template would make it. 
       create  fake.s3.Bucket:assets props={}  (steier.js:3)
-      PLAIN CUT at steier.js:4: used as a string value (on fake.s3.Bucket:assets.arn)
+      create  fake.dns.Record:r deps=fake.s3.Bucket:assets props={"name":"r","value":{"$join":["prefix:",{"$pending":"fake.s3.Bucket:assets.arn"}]}}  (steier.js:4)
+      complete, outputs={"outputs":{},"deps":[]}
 == 25-includes-known
    expect: redeploy, region known as us-east-1, so known-region is declared and no cut. 
       same    fake.s3.Bucket:assets props={}  (steier.js:3)
