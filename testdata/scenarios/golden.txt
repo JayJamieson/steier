@@ -493,3 +493,8 @@
       create  fake.lambda.Function:fn deps=fake.s3.Bucket:assets props={"code":{"$pending":"fake.s3.Bucket:assets.endpoint.host"},"size":{"$pending":"fake.s3.Bucket:assets.endpoint.port"},"env":{"$pending":"fake.s3.Bucket:assets.endpoint"},"bucket":{"$pending":"fake.s3.Bucket:assets.tags[0]"},"dbUrl":{"$secret":"secret:db"}}  (steier.js:4)
       create  fake.s3.Bucket:copy deps=fake.s3.Bucket:assets props={"name":"copy","tags":{"$pending":"fake.s3.Bucket:assets.tags"}}  (steier.js:5)
       complete, outputs={"outputs":{},"deps":[]}
+== 90-no-with
+   expect: E_NO_WITH at line 4, after the bucket. The fix declares another instance with the region. 
+      create  fake.s3.Bucket:assets props={}  (steier.js:3)
+      E_NO_WITH at steier.js:4: fake.with(...) makes no instance: an instance's config is what its steier.provider call gives it
+        fix: declare another instance with that config: call steier.provider again with fake's source and { ...its config, region: "us-west-2" }

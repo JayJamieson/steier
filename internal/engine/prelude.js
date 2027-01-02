@@ -706,7 +706,16 @@
         if (comps && Object.hasOwn(comps, svc)) return component(self, name, svc, comps[svc]);
         // A service is not called, so calling one names what can be.
         return new Proxy(function () {}, {
-          apply() {
+          apply(t2, self2, args) {
+            // An instance's config is fixed where steier.provider makes it.
+            if (svc === "with") {
+              const arg = args[0];
+              const given = plainObject(arg) && Object.keys(arg).length
+                ? Object.keys(arg).map((k) => `${k}: ${hasLabel(arg[k]) ? "..." : nativeStringify(arg[k]) ?? "..."}`).join(", ")
+                : "the config that differs";
+              fail("E_NO_WITH", `${name}.with(...) makes no instance: an instance's config is what its steier.provider call gives it`, undefined,
+                `declare another instance with that config: call steier.provider again with ${name}'s source and { ...its config, ${given} }`);
+            }
             const has = Object.keys(comps ?? {});
             // A type called without its service is the likeliest slip.
             const full = [...Object.keys(sc.types ?? {}), ...Object.keys(sc.reads ?? {})].find((t) => t.endsWith(`.${svc}`));

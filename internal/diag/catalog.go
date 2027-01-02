@@ -34,6 +34,8 @@ var catalog = []Entry{
 		Fix: "run steier lock --update if the source moved on purpose, and commit steier.lock"},
 	{Code: "E_UNKNOWN_TYPE", When: "The provider has no such type, read or component.",
 		Fix: "call a type as instance.<service>.<Type>(...); steier schema lists them"},
+	{Code: "E_NO_WITH", When: "The program called `.with(config)` on an instance. An instance's config is what its `steier.provider` call gives it.",
+		Fix: "declare another instance with that config: call steier.provider again with the same source and the config that differs"},
 	{Code: "E_UNKNOWN_PROP", When: "The type has no such prop, or the provider no such config key.",
 		Fix: "use one of the names the message lists"},
 	{Code: "E_MISSING_PROP", When: "A declaration leaves out a prop the schema marks `required`, or gives it `undefined`.",
