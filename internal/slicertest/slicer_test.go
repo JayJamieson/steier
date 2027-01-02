@@ -155,4 +155,11 @@ func TestSlicerImport(t *testing.T) {
 	if err != nil || res.Physical != host || len(fake.VMs()) != 1 {
 		t.Errorf("an update of the adopted VM = %+v, %v, VMs %v", res, err, fake.VMs())
 	}
+
+	// Another resource of this stage now has the hostname, so it is not the
+	// adopted VM.
+	fake.SetTags(host, "steier=lab/dev/slicer.vm.VM:other")
+	if r, err := p.Refresh(ctx, provider.RefreshRequest{Env: env, Type: "slicer.vm.VM", Key: "slicer.vm.VM:db", Prior: prior}); err != nil || r.Exists {
+		t.Errorf("refresh found a reused hostname = %+v, %v", r, err)
+	}
 }
