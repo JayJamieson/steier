@@ -5,6 +5,7 @@
 package apply
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -40,7 +41,10 @@ type Change struct {
 // state, where the pass stopped, and a preview of each answer to a decision
 // on a value known only after apply.
 type View struct {
-	Assume   map[string]bool `json:"assume,omitempty"`
+	Assume map[string]bool `json:"assume,omitempty"`
+	// Pins are the other stacks' outputs the plan used, with its previews.
+	// Only the top view of a plan has them.
+	Pins     Pins            `json:"pins,omitempty"`
 	Changes  []Change        `json:"changes"`
 	Stop     *engine.Stop    `json:"stop,omitempty"`
 	Error    string          `json:"error,omitempty"`
@@ -199,6 +203,58 @@ func orphans(rows map[string]*state.Row, declared map[string]bool) []string {
 	return order
 }
 
+// Pins are other stacks' outputs a plan used: by the stack's key,
+// "<path>@<stage>", then by output name, the digest of its value, or
+// "absent" for a name the program asked about that the stack lacks.
+type Pins map[string]map[string]string
+
+// pinsOf collects what every pass of pl used, pinned to the values lk
+// served.
+func pinsOf(pl *engine.Plan, lk *engine.Lookups) Pins {
+	pins := Pins{}
+	var walk func(*engine.Plan)
+	walk = func(pl *engine.Plan) {
+		for _, u := range pl.Pass.Uses {
+			if pins[u.Stack] == nil {
+				pins[u.Stack] = map[string]string{}
+			}
+			pins[u.Stack][u.Output] = outputDigest(lk.Stacks[u.Stack].Outputs, u.Output)
+		}
+		for _, pv := range pl.Previews {
+			walk(pv)
+		}
+	}
+	walk(pl)
+	if len(pins) == 0 {
+		return nil
+	}
+	return pins
+}
+
+// outputDigest is the pin of one output: the SHA-256 of its value as
+// compact JSON, or "absent".
+func outputDigest(outputs json.RawMessage, name string) string {
+	var m map[string]json.RawMessage
+	_ = json.Unmarshal(outputs, &m)
+	v, ok := m[name]
+	if !ok {
+		return "absent"
+	}
+	var c bytes.Buffer
+	_ = json.Compact(&c, v)
+	sum := sha256.Sum256(c.Bytes())
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// splitStack splits a stack's key into its path and stage.
+func splitStack(key string) (path, stage string) {
+	i := strings.LastIndex(key, "@")
+	if i < 0 {
+		return key, ""
+	}
+	return key[:i], key[i+1:]
+}
+
 // Saved is what plan --out writes and apply --plan holds the run to. Each
 // branch is one way the approved plan can go: the main pass plus one chain
 // of previews.
@@ -206,13 +262,15 @@ type Saved struct {
 	Version     int                        `json:"version"`
 	Stage       string                     `json:"stage"`
 	Fingerprint string                     `json:"fingerprint"`
+	Pins        Pins                       `json:"pins,omitempty"`
 	Branches    []map[string]engine.Action `json:"branches"`
 	Complete    bool                       `json:"complete"`
 }
 
 // Fingerprint hashes everything a plan depends on: the rewritten program,
-// the provider folders, the stage and its state.
-func Fingerprint(proj *engine.Project, st *state.State) string {
+// the provider folders, the stage, its state and the other stacks' outputs
+// it pinned.
+func Fingerprint(proj *engine.Project, st *state.State, pins Pins) string {
 	h := sha256.New()
 	var names []string
 	_ = fs.WalkDir(proj.FS, ".", func(p string, d fs.DirEntry, err error) error {
@@ -230,6 +288,8 @@ func Fingerprint(proj *engine.Project, st *state.State) string {
 	h.Write(proj.Schema)
 	fmt.Fprintf(h, "\x00%s\x00%s\x00", proj.Digest, proj.Stage)
 	h.Write(st.JSON())
+	pj, _ := json.Marshal(pins) // maps marshal with sorted keys
+	h.Write(pj)
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -244,7 +304,7 @@ func adoptionKey(key, physical string) string { return key + "@" + physical }
 // NewSaved records v as the approved plan for proj and st.
 func NewSaved(v *View, proj *engine.Project, st *state.State) *Saved {
 	bs, complete := branches(v, nil)
-	return &Saved{Version: 1, Stage: proj.Stage, Fingerprint: Fingerprint(proj, st), Branches: bs, Complete: complete}
+	return &Saved{Version: 1, Stage: proj.Stage, Fingerprint: Fingerprint(proj, st, v.Pins), Pins: v.Pins, Branches: bs, Complete: complete}
 }
 
 func branches(v *View, inherited map[string]engine.Action) ([]map[string]engine.Action, bool) {

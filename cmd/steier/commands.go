@@ -72,7 +72,7 @@ func (c *cli) open(ctx context.Context) (*session, error) {
 		Secrets: stage.Secrets(),
 		Log:     c.log(),
 	}
-	eng := &engine.Engine{Rewriter: rw, Open: jsdriver.Load, Env: env}
+	eng := &engine.Engine{Rewriter: rw, Open: jsdriver.Load, Env: env, Stacks: ws.Stacks(stage.Name)}
 	return &session{ws: ws, stage: stage, state: st, rw: rw, runner: &apply.Runner{Engine: eng, State: st}, warn: c.stderr}, nil
 }
 
