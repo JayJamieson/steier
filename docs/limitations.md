@@ -82,7 +82,7 @@ A new value of a secret in a provider's config, such as Slicer's `token`, change
 
 ### The local state file needs a Unix system
 
-Without a store, steier takes a `flock` on the stage's lock file and on `state.json.lock` before each write. On a system that is not Unix, both fail, so `apply`, `destroy`, `refresh --write` and `stage rm` cannot run. A state store's lease needs no `flock`.
+Without a store, steier takes a `flock` on the stage's lock file and on `state.json.lock` before each write. On a system that is not Unix, both fail, so `apply`, `destroy`, `refresh --write`, `stage rm`, `status` and `abort` cannot run. A state store's lease needs no `flock`.
 
 Use a state store on such a system.
 
