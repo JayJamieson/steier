@@ -288,7 +288,7 @@
 
   // readOptions reads a declaration's third argument, in the only forms it
   // takes. dependsOn becomes deps; the rest travels to Go as options.
-  const OPTION_NAMES = ["dependsOn", "protect", "retain"];
+  const OPTION_NAMES = ["dependsOn", "protect", "retain", "renamedFrom"];
   function readOptions(type, key, o, deps) {
     const out = {};
     if (o === undefined || o === null) return out;
@@ -311,12 +311,20 @@
           if (typeof v !== "boolean") fail("E_OPTION", `${k} of ${key} is true or false, known before apply`);
           if (v) out[k] = true;
           break;
+        case "renamedFrom":
+          if (typeof v !== "string" || !v.startsWith(`${type}:`) || v === `${type}:` || v === key) {
+            fail("E_OPTION", `renamedFrom of ${key} is the key it had before, a literal string such as "${type}:old"`);
+          }
+          out[k] = v;
+          break;
       }
     }
     return out;
   }
 
   const declared = new Set();
+  // renamed maps each renamedFrom key to the key that took it.
+  const renamed = new Map();
   let prefix = "";
   function declare(inst, type, id, props, options) {
     const idInfo = lab(id);
@@ -324,6 +332,7 @@
     const schema = typeSchema(type);
     const key = `${type}:${prefix}${id}`;
     if (declared.has(key)) fail("E_DUPLICATE_KEY", `${key} is declared twice`);
+    if (renamed.has(key)) fail("E_RENAME", `${key} is declared, and ${renamed.get(key)} says it was renamed from it`);
     declared.add(key);
     props = props ?? {};
     for (const k of Object.keys(props)) {
@@ -338,7 +347,18 @@
     const opts = readOptions(type, key, options, deps);
     deps.delete(key);
     const sconfig = ser(inst.config, deps);
-    const row = STATE[key];
+    let row = STATE[key];
+    let moveFrom;
+    const from = opts.renamedFrom;
+    if (from) {
+      if (declared.has(from)) fail("E_RENAME", `${key} says it was renamed from ${from}, which is still declared`);
+      if (renamed.has(from)) fail("E_RENAME", `${key} and ${renamed.get(from)} both say they were renamed from ${from}`);
+      renamed.set(from, key);
+      const old = STATE[from];
+      if (row && old) fail("E_RENAME", `${key} says it was renamed from ${from}, but both have a row. Take renamedFrom off, and apply deletes the old one as the program no longer declares it`);
+      if (!row && !old) fail("E_RENAME", `${key} says it was renamed from ${from}, but neither has a row. Check the old key, or take renamedFrom off to create it`);
+      if (!row) { row = old; moveFrom = from; }
+    }
     const text = nativeStringify(sprops);
     const resolved = !text.includes('"$pending"');
     const differs = (k) => nativeStringify(row.props[k]) !== nativeStringify(sprops[k]);
@@ -355,7 +375,7 @@
       fail("E_PROTECTED", `${key} is protected, and a change of ${why} replaces it. Take protect off in a deploy of its own first`);
     }
     if (action === "same" && (!!opts.protect !== !!row.protect || !!opts.retain !== !!row.retain)) action = "mark";
-    __emit(nativeStringify({ key, type, provider: inst.name, config: sconfig, action, props: sprops, deps: [...deps].sort(), options: opts, at: where() }));
+    __emit(nativeStringify({ key, type, provider: inst.name, config: sconfig, action, props: sprops, deps: [...deps].sort(), options: opts, moveFrom, at: where() }));
     const cache = Object.create(null);
     const rec = new Proxy({}, {
       get(t, k) {

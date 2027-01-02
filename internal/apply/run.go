@@ -51,8 +51,10 @@ type Event struct {
 	Waiting int           `json:"waiting,omitempty"`
 	Key     string        `json:"key,omitempty"`
 	Action  engine.Action `json:"action,omitempty"`
-	// Physical names what a forget left live.
+	// Physical names what a forget left live, and To where a move took
+	// the row.
 	Physical string `json:"physical,omitempty"`
+	To       string `json:"to,omitempty"`
 	Err      string `json:"error,omitempty"`
 }
 
@@ -144,9 +146,14 @@ func (r *Runner) Apply(ctx context.Context, proj *engine.Project, approved *Save
 		markStale(p.Decls, rows)
 		byKey := map[string]engine.Decl{}
 		declared := map[string]bool{}
+		var moves []engine.Decl
 		for _, d := range p.Decls {
 			byKey[d.Key] = d
 			declared[d.Key] = true
+			if d.MoveFrom != "" {
+				declared[d.MoveFrom] = true
+				moves = append(moves, d)
+			}
 		}
 		// What leaves the program is known once a pass is complete. A
 		// protected row among it stops the run before anything changes.
@@ -156,6 +163,31 @@ func (r *Runner) Apply(ctx context.Context, proj *engine.Project, approved *Save
 			if leave, err = leaving(rows, declared); err != nil {
 				return end(Failed, provider.Code(err), "%s", err.Error())
 			}
+		}
+		// Moves take a round of their own, so the next pass plans each
+		// declaration against its row under its new key.
+		if len(moves) > 0 {
+			if approved != nil {
+				next := map[string]engine.Action{}
+				for _, d := range moves {
+					next[d.MoveFrom] = engine.Move
+				}
+				if ok, miss := approved.allows(applied, next); !ok {
+					return incomplete(miss)
+				}
+				for k, a := range next {
+					applied[k] = a
+				}
+			}
+			r.emit(Event{Kind: EventRound, Round: round, Ready: len(moves)})
+			for _, d := range moves {
+				if err := r.State.Move(ctx, d.MoveFrom, d.Key); err != nil {
+					r.emit(Event{Kind: EventFailed, Round: round, Key: d.MoveFrom, Action: engine.Move, To: d.Key, Err: firstLine(err)})
+					return end(Failed, "", "move %s: %s", d.MoveFrom, firstLine(err))
+				}
+				r.emit(Event{Kind: EventDone, Round: round, Key: d.MoveFrom, Action: engine.Move, To: d.Key})
+			}
+			continue
 		}
 		var ready, waiting []engine.Decl
 		for _, d := range p.Decls {

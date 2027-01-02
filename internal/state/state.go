@@ -10,8 +10,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 )
@@ -161,6 +163,40 @@ func (s *State) Put(ctx context.Context, key string, r *Row) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.Rows[key] = r
+	return s.saveLocked(ctx)
+}
+
+// Move gives the row at from the key to, keeping its Gen, and renames from
+// to in every other row's Deps and DepGens, so what depended on it finds
+// it unchanged.
+func (s *State) Move(ctx context.Context, from, to string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.Rows[from]
+	if r == nil || s.Rows[to] != nil {
+		return fmt.Errorf("cannot move %s to %s: the first must have a row and the second none", from, to)
+	}
+	delete(s.Rows, from)
+	s.Rows[to] = r
+	for k, row := range s.Rows {
+		_, hasGen := row.DepGens[from]
+		if !hasGen && !slices.Contains(row.Deps, from) {
+			continue
+		}
+		next := *row
+		next.Deps = slices.Clone(row.Deps)
+		for i, d := range next.Deps {
+			if d == from {
+				next.Deps[i] = to
+			}
+		}
+		next.DepGens = maps.Clone(row.DepGens)
+		if hasGen {
+			next.DepGens[to] = next.DepGens[from]
+			delete(next.DepGens, from)
+		}
+		s.Rows[k] = &next
+	}
 	return s.saveLocked(ctx)
 }
 

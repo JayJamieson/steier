@@ -56,6 +56,9 @@ const (
 	// Forget drops a retained row that left the program, with no provider
 	// call. What it recorded stays live.
 	Forget Action = "forget"
+	// Move gives a row a new key, the declaration's renamedFrom, with no
+	// provider call. A change of it is keyed by the old key.
+	Move Action = "move"
 )
 
 // Options are what a declaration's third argument says, besides dependsOn,
@@ -66,6 +69,9 @@ type Options struct {
 	// Retain forgets it, deleting nothing, when it leaves the program or
 	// on destroy.
 	Retain bool `json:"retain,omitempty"`
+	// RenamedFrom is the key the resource had before: its row moves to the
+	// new key.
+	RenamedFrom string `json:"renamedFrom,omitempty"`
 }
 
 // Decl is one resource the program declared in a pass.
@@ -78,7 +84,11 @@ type Decl struct {
 	Props    json.RawMessage `json:"props"`
 	Deps     []string        `json:"deps"`
 	Options  Options         `json:"options"`
-	At       string          `json:"at"`
+	// MoveFrom is set while the row the declaration was planned against
+	// still has its old key, Options.RenamedFrom. Action is what applying
+	// the declaration does once that row has moved.
+	MoveFrom string `json:"moveFrom,omitempty"`
+	At       string `json:"at"`
 }
 
 // Resolved reports whether the declaration holds no pending value, so it can

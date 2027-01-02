@@ -94,6 +94,9 @@ func writePlan(b *strings.Builder, pl *Plan, indent string) {
 		if len(d.Deps) > 0 {
 			deps = " deps=" + strings.Join(d.Deps, ",")
 		}
+		if d.MoveFrom != "" {
+			deps += " moveFrom=" + d.MoveFrom
+		}
 		if d.Options != (Options{}) {
 			o, _ := json.Marshal(d.Options)
 			deps += " options=" + string(o)
