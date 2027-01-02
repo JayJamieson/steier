@@ -18,6 +18,7 @@ import (
 	"github.com/JayJamieson/steier/internal/apply"
 	"github.com/JayJamieson/steier/internal/engine"
 	"github.com/JayJamieson/steier/internal/jsdriver"
+	"github.com/JayJamieson/steier/internal/pin"
 	"github.com/JayJamieson/steier/internal/provider"
 	"github.com/JayJamieson/steier/internal/rewrite"
 	"github.com/JayJamieson/steier/internal/state"
@@ -31,6 +32,7 @@ type session struct {
 	runner *apply.Runner
 	rw     *rewrite.Rewriter
 	warn   io.Writer
+	pinned *pin.Pinned
 }
 
 // workspace opens the project, able to load the state store it names.
@@ -61,6 +63,11 @@ func (c *cli) open(ctx context.Context) (*session, error) {
 	if err != nil {
 		return nil, err
 	}
+	lock, err := pin.ReadLock(ws.Dir)
+	if err != nil {
+		return nil, err
+	}
+	pinned := &pin.Pinned{Lock: lock, Fetcher: pin.FromEnv()}
 	rw, err := rewrite.New(ctx)
 	if err != nil {
 		return nil, err
@@ -73,8 +80,8 @@ func (c *cli) open(ctx context.Context) (*session, error) {
 		Log:     c.log(),
 	}
 	stacks := ws.Stacks(stage.Name)
-	eng := &engine.Engine{Rewriter: rw, Open: jsdriver.Load, Env: env, Stacks: stacks}
-	return &session{ws: ws, stage: stage, state: st, rw: rw, runner: &apply.Runner{Engine: eng, State: st, Stacks: stacks}, warn: c.stderr}, nil
+	eng := &engine.Engine{Rewriter: rw, Open: jsdriver.Load, Remote: pinned, Env: env, Stacks: stacks}
+	return &session{ws: ws, stage: stage, state: st, rw: rw, pinned: pinned, runner: &apply.Runner{Engine: eng, State: st, Stacks: stacks}, warn: c.stderr}, nil
 }
 
 func (s *session) close() { s.rw.Close() }
@@ -87,22 +94,31 @@ func (s *session) load(ctx context.Context) (*engine.Project, error) {
 		return nil, err
 	}
 	s.runner.Providers = proj.Providers
-	return proj, s.addRecorded()
+	return proj, s.addRecorded(ctx)
 }
 
 // loadRecorded loads only the providers the state recorded, for commands
 // that act on the state without running the program.
-func (s *session) loadRecorded() error {
+func (s *session) loadRecorded(ctx context.Context) error {
 	s.runner.Providers = provider.NewRegistry()
-	return s.addRecorded()
+	return s.addRecorded(ctx)
 }
 
-func (s *session) addRecorded() error {
+// addRecorded loads each provider the state recorded that the program does
+// not name: a folder of the project, or a remote source at the pin it was
+// applied with.
+func (s *session) addRecorded(ctx context.Context) error {
 	for name, origin := range s.state.ProviderOrigins() {
 		if _, ok := s.runner.Providers.Lookup(name); ok {
 			continue
 		}
 		abs := filepath.Join(s.ws.Dir, filepath.FromSlash(origin.Dir))
+		if origin.Source != "" {
+			var err error
+			if abs, err = s.pinned.Recorded(ctx, origin); err != nil {
+				return fmt.Errorf("provider %s, recorded in the state from %s: %w", name, origin, err)
+			}
+		}
 		p, err := jsdriver.Load(abs)
 		if err != nil {
 			return fmt.Errorf("provider %s, recorded in the state at %s: %w", name, origin, err)
@@ -134,7 +150,7 @@ func cmdInit(ctx context.Context, c *cli, args []string) int {
 	}
 	ws, err := state.Init(c.dir)
 	if err != nil {
-		return c.errorf("%v", err)
+		return c.fail(err)
 	}
 	if c.json {
 		writeJSON(c.stdout, map[string]any{"dir": ws.Dir, "project": ws.Project})
@@ -160,7 +176,7 @@ func cmdStage(ctx context.Context, c *cli, args []string) int {
 	}
 	ws, err := c.workspace()
 	if err != nil {
-		return c.errorf("%v", err)
+		return c.fail(err)
 	}
 	switch {
 	case args[0] == "ls" && len(args) == 1:
@@ -173,7 +189,7 @@ func cmdStage(ctx context.Context, c *cli, args []string) int {
 		}
 	case args[0] == "new" && len(args) == 2:
 		if err := ws.AddStage(args[1]); err != nil {
-			return c.errorf("%v", err)
+			return c.fail(err)
 		}
 		report(c, map[string]any{"created": args[1]}, "created stage %s\n", args[1])
 	case args[0] == "rm" && len(args) == 2:
@@ -181,7 +197,7 @@ func cmdStage(ctx context.Context, c *cli, args []string) int {
 		if code := provider.Code(err); code != "" {
 			return c.errorf("%s: %v", code, err)
 		} else if err != nil {
-			return c.errorf("%v", err)
+			return c.fail(err)
 		}
 		msg := fmt.Sprintf("removed stage %s", args[1])
 		if n > 0 {
@@ -210,12 +226,12 @@ func report(c *cli, v any, format string, args ...any) {
 func cmdPlan(ctx context.Context, c *cli, args []string) int {
 	s, err := c.open(ctx)
 	if err != nil {
-		return c.errorf("%v", err)
+		return c.fail(err)
 	}
 	defer s.close()
 	proj, err := s.load(ctx)
 	if err != nil {
-		return c.errorf("%v", err)
+		return c.fail(err)
 	}
 	v := s.runner.Plan(ctx, proj)
 	code := 0
@@ -224,7 +240,7 @@ func cmdPlan(ctx context.Context, c *cli, args []string) int {
 	}
 	if c.out != "" && code == 0 {
 		if err := apply.NewSaved(v, proj, s.state).WriteFile(c.out); err != nil {
-			return c.errorf("%v", err)
+			return c.fail(err)
 		}
 	}
 	if c.json {
@@ -255,23 +271,23 @@ func (c *cli) confirm(question string) bool {
 func cmdApply(ctx context.Context, c *cli, args []string) int {
 	s, err := c.open(ctx)
 	if err != nil {
-		return c.errorf("%v", err)
+		return c.fail(err)
 	}
 	defer s.close()
 	lock, err := s.lock(ctx)
 	if err != nil {
-		return c.errorf("%v", err)
+		return c.fail(err)
 	}
 	defer lock.Close()
 	proj, err := s.load(ctx)
 	if err != nil {
-		return c.errorf("%v", err)
+		return c.fail(err)
 	}
 	var approved *apply.Saved
 	switch {
 	case c.plan != "":
 		if approved, err = apply.ReadSaved(c.plan); err != nil {
-			return c.errorf("%v", err)
+			return c.fail(err)
 		}
 	case c.interactive && !c.yes && !c.json:
 		// What the user approves here bounds the run, as a saved plan would.
@@ -332,16 +348,16 @@ func (c *cli) finish(res apply.Result, done string, next func()) int {
 func cmdDestroy(ctx context.Context, c *cli, args []string) int {
 	s, err := c.open(ctx)
 	if err != nil {
-		return c.errorf("%v", err)
+		return c.fail(err)
 	}
 	defer s.close()
 	lock, err := s.lock(ctx)
 	if err != nil {
-		return c.errorf("%v", err)
+		return c.fail(err)
 	}
 	defer lock.Close()
-	if err := s.loadRecorded(); err != nil {
-		return c.errorf("%v", err)
+	if err := s.loadRecorded(ctx); err != nil {
+		return c.fail(err)
 	}
 	// A destroy that would fail is not worth asking about: Destroy reports it.
 	if changes, err := s.runner.DestroyPlan(); err == nil && len(changes) > 0 && c.interactive && !c.yes && !c.json {
@@ -362,22 +378,22 @@ func cmdDestroy(ctx context.Context, c *cli, args []string) int {
 func cmdRefresh(ctx context.Context, c *cli, args []string) int {
 	s, err := c.open(ctx)
 	if err != nil {
-		return c.errorf("%v", err)
+		return c.fail(err)
 	}
 	defer s.close()
 	if c.write {
 		lock, err := s.lock(ctx)
 		if err != nil {
-			return c.errorf("%v", err)
+			return c.fail(err)
 		}
 		defer lock.Close()
 	}
-	if err := s.loadRecorded(); err != nil {
-		return c.errorf("%v", err)
+	if err := s.loadRecorded(ctx); err != nil {
+		return c.fail(err)
 	}
 	rows, err := s.runner.Refresh(ctx, c.write)
 	if err != nil {
-		return c.errorf("%v", err)
+		return c.fail(err)
 	}
 	failed, drifted := 0, 0
 	for _, r := range rows {
@@ -430,15 +446,15 @@ func cmdRefresh(ctx context.Context, c *cli, args []string) int {
 func cmdStatus(ctx context.Context, c *cli, args []string) int {
 	ws, err := c.workspace()
 	if err != nil {
-		return c.errorf("%v", err)
+		return c.fail(err)
 	}
 	stage, err := ws.Stage(c.stage)
 	if err != nil {
-		return c.errorf("%v", err)
+		return c.fail(err)
 	}
 	st, err := stage.Load(ctx)
 	if err != nil {
-		return c.errorf("%v", err)
+		return c.fail(err)
 	}
 	type resource struct {
 		Key      string `json:"key"`
@@ -544,33 +560,93 @@ func lockLine(l *state.Lease, live bool) string {
 	return line
 }
 
-// cmdSchema lists the providers the program names. It finds them the way
-// plan does, by reading each steier.provider call's literal path, so it runs
-// no pass and needs no daemon.
+// cmdLock pins every remote source the program names, in any stage, in
+// steier.lock. It is the only command that resolves a ref.
+func cmdLock(ctx context.Context, c *cli, args []string) int {
+	if len(args) > 0 {
+		return usageError(c, "usage: steier lock [--update]")
+	}
+	ws, err := c.workspace()
+	if err != nil {
+		return c.fail(err)
+	}
+	rw, err := rewrite.New(ctx)
+	if err != nil {
+		return c.fail(err)
+	}
+	defer rw.Close()
+	sources, err := (&engine.Engine{Rewriter: rw}).Sources(ctx, ws.Dir)
+	if err != nil {
+		return c.fail(err)
+	}
+	changes, err := pin.FromEnv().LockDir(ctx, ws.Dir, sources, c.update)
+	if err != nil {
+		return c.fail(err)
+	}
+	if c.json {
+		writeJSON(c.stdout, map[string]any{"changes": changes})
+		return 0
+	}
+	if len(changes) == 0 {
+		fmt.Fprintln(c.stdout, "the program names no remote provider source: nothing to pin")
+	}
+	for _, ch := range changes {
+		fmt.Fprintf(c.stdout, "%-8s %s  %s\n", ch.Action, ch.Source, describePin(ch.Pin))
+		if ch.Was != nil {
+			fmt.Fprintf(c.stdout, "         was %s\n", describePin(*ch.Was))
+		}
+	}
+	return 0
+}
+
+func describePin(e pin.Entry) string {
+	out := e.Name
+	if e.Commit != "" {
+		out += " at " + e.Commit[:12]
+	}
+	return out + ", sha256 " + e.SHA256[:12]
+}
+
+// cmdSchema lists the providers the program names, with where each came
+// from. It finds them the way plan does, reading each steier.provider
+// call's source, so it runs no pass and needs no daemon.
 func cmdSchema(ctx context.Context, c *cli, args []string) int {
 	s, err := c.open(ctx)
 	if err != nil {
-		return c.errorf("%v", err)
+		return c.fail(err)
 	}
 	defer s.close()
 	proj, err := s.load(ctx)
 	if err != nil {
-		return c.errorf("%v", err)
+		return c.fail(err)
 	}
 	reg := proj.Providers
 	if len(args) == 0 {
 		type entry struct {
-			Provider string   `json:"provider"`
-			Dir      string   `json:"dir"`
-			Types    []string `json:"types"`
-			Reads    []string `json:"reads"`
+			Provider string `json:"provider"`
+			// Source is the local folder or the remote source.
+			Source string `json:"source"`
+			// Commit and SHA256 are the pin. A local folder has no commit,
+			// and SHA256 is its digest as it is now.
+			Commit string   `json:"commit,omitempty"`
+			SHA256 string   `json:"sha256"`
+			Dir    string   `json:"dir"`
+			Types  []string `json:"types"`
+			Reads  []string `json:"reads"`
 		}
 		out := []entry{}
 		for _, name := range reg.Names() {
 			p, _ := reg.Lookup(name)
 			sc := p.Schema()
-			dir, _ := filepath.Rel(s.ws.Dir, reg.Dir(name))
-			e := entry{Provider: name, Dir: filepath.ToSlash(dir), Types: []string{}, Reads: []string{}}
+			o := reg.Origin(name)
+			e := entry{Provider: name, Source: o.Source, Commit: o.Commit, SHA256: o.SHA256, Dir: reg.Dir(name), Types: []string{}, Reads: []string{}}
+			if o.Source == "" {
+				e.Source = o.String()
+				e.Dir = o.Dir
+				if e.SHA256, err = pin.Digest(reg.Dir(name)); err != nil {
+					return c.fail(err)
+				}
+			}
 			for t := range sc.Types {
 				e.Types = append(e.Types, name+"."+t)
 			}
@@ -589,7 +665,11 @@ func cmdSchema(ctx context.Context, c *cli, args []string) int {
 			fmt.Fprintln(c.stdout, "the program names no provider")
 		}
 		for _, e := range out {
-			fmt.Fprintf(c.stdout, "%s  (%s)\n", e.Provider, e.Dir)
+			fmt.Fprintf(c.stdout, "%s  %s", e.Provider, e.Source)
+			if e.Commit != "" {
+				fmt.Fprintf(c.stdout, " at %s", e.Commit[:12])
+			}
+			fmt.Fprintf(c.stdout, ", sha256 %s\n", e.SHA256[:12])
 			for _, t := range e.Types {
 				fmt.Fprintf(c.stdout, "  type  %s\n", t)
 			}
@@ -625,11 +705,11 @@ func cmdSecret(ctx context.Context, c *cli, args []string) int {
 	}
 	ws, err := c.workspace()
 	if err != nil {
-		return c.errorf("%v", err)
+		return c.fail(err)
 	}
 	stage, err := ws.Stage(c.stage)
 	if err != nil {
-		return c.errorf("%v", err)
+		return c.fail(err)
 	}
 	if c.interactive {
 		fmt.Fprintf(c.stderr, "value for %s (it will echo), then Enter: ", args[1])
@@ -640,13 +720,13 @@ func cmdSecret(ctx context.Context, c *cli, args []string) int {
 	} else {
 		b, err := io.ReadAll(c.stdin)
 		if err != nil {
-			return c.errorf("%v", err)
+			return c.fail(err)
 		}
 		value = string(b)
 	}
 	value = strings.TrimSuffix(strings.TrimSuffix(value, "\n"), "\r")
 	if err := stage.SetSecret(args[1], value); err != nil {
-		return c.errorf("%v", err)
+		return c.fail(err)
 	}
 	report(c, map[string]any{"set": args[1], "stage": stage.Name}, "stored secret %s for stage %s. %s overrides it.\n", args[1], stage.Name, state.SecretEnv(args[1]))
 	return 0
@@ -655,15 +735,15 @@ func cmdSecret(ctx context.Context, c *cli, args []string) int {
 func cmdAbort(ctx context.Context, c *cli, args []string) int {
 	ws, err := c.workspace()
 	if err != nil {
-		return c.errorf("%v", err)
+		return c.fail(err)
 	}
 	stage, err := ws.Stage(c.stage)
 	if err != nil {
-		return c.errorf("%v", err)
+		return c.fail(err)
 	}
 	ok, err := stage.RequestAbort(ctx)
 	if err != nil {
-		return c.errorf("%v", err)
+		return c.fail(err)
 	}
 	if !ok {
 		return c.errorf("nothing to abort: no run holds the lock on stage %s", stage.Name)

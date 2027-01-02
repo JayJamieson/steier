@@ -144,7 +144,7 @@ func TestEndToEnd(t *testing.T) {
 	}
 	program := strings.ReplaceAll(fixture(t, "steier.js"), "__SOCKET__", fake.Socket)
 	e.write("steier.js", program)
-	e.want(0, []string{"schema"}, "slicer  (providers/slicer)", "type  slicer.vm.VM", "read  slicer.groups.getGroup")
+	e.want(0, []string{"schema"}, "slicer  ./providers/slicer, sha256 ", "type  slicer.vm.VM", "read  slicer.groups.getGroup")
 	e.want(0, []string{"schema", "slicer.vm.File"}, `"secretOk": true`)
 	e.want(1, []string{"schema", "nope"}, "names no provider nope")
 	e.write("files/index.html", fixture(t, "files/index.html"))
