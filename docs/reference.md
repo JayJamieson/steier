@@ -199,9 +199,9 @@ The Slicer provider is the folder `providers/slicer` in the steier repository.
 | Type | Props | Outputs |
 | --- | --- | --- |
 | `slicer.vm.VM` | `group`, `cpus`, `ramGb`, `tags`, `userdata` (all replace the VM; `cpus`, `ramGb` and `userdata` are writeOnly) | `hostname`, `ip`, `group` |
-| `slicer.vm.File` | `vm`, `path` (replace), `content` (secretOk) or `source` (an asset), `mode`, `uid` | `path`, `sha256` |
-| `slicer.vm.Exec` | `vm`, `run` (secretOk), `env` (secretOk), `uid`, `cwd`, `triggers`, `allowFailure`, `destroy` | `exitCode`, `stdout` |
-| `slicer.vm.Download` | `vm`, `path`, `dest` (inside the project), `triggers` | `dest`, `sha256`, `bytes` |
+| `slicer.vm.File` | `vm`, `path` (both required, both replace), `content` (secretOk) or `source` (an asset), `mode`, `uid` | `path`, `sha256` |
+| `slicer.vm.Exec` | `vm`, `run` (both required; `run` secretOk), `env` (secretOk), `uid`, `cwd`, `triggers`, `allowFailure`, `destroy` | `exitCode`, `stdout` |
+| `slicer.vm.Download` | `vm`, `path`, `dest` (all required; `dest` inside the project), `triggers` | `dest`, `sha256`, `bytes` |
 
 A VM can be adopted by its hostname. The others cannot (`E_NO_IMPORT`). An update whose VM is gone fails with `E_RESOURCE_GONE`, and so does an update of a File, Exec or Download on it. Slicer reuses hostnames, so an update that finds its VM's hostname on the VM of another resource of the stage fails with `E_OWNED`. Either way `steier refresh --write` drops the row, and the next plan creates it. Read: `slicer.groups.getGroup({ name })` returns `{ name, cpus, ramGb, count }`. An Exec runs again when its props change, so put what should re-run it in `triggers`. Output from an Exec has every secret value replaced with `***`.
 
