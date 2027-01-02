@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: MIT
+
+site_name: steier
+site_description: Infrastructure as code in plain JavaScript
+site_url: https://jayjamieson.github.io/steier/
+repo_url: https://github.com/JayJamieson/steier
+repo_name: JayJamieson/steier
+edit_uri: edit/main/docs/
+docs_dir: docs
+
+exclude_docs: |
+  *.go
+  example-provider/
+  example-store/
+
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - navigation.top
+    - content.code.copy
+    - search.highlight
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle: { icon: material/brightness-7, name: Dark mode }
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle: { icon: material/brightness-4, name: Light mode }
+
+markdown_extensions:
+  - admonition
+  - tables
+  - toc: { permalink: true }
+  - pymdownx.highlight
+  - pymdownx.superfences
+
+validation:
+  links:
+    absolute_links: warn
+    unrecognized_links: warn
+
+nav:
+  - Home: index.md
+  - Get started:
+      - Your first project: getting-started.md
+      - Examples: examples.md
+  - Guides:
+      - Stages and secrets: stages-and-secrets.md
+      - Remote providers and steier.lock: remote-providers.md
+      - Read another stack's outputs: stacks.md
+      - Share state between machines: shared-state.md
+  - Reference:
+      - Program API: reference.md
+      - Components: components.md
+      - CLI: cli.md
+      - Project files: project-files.md
+      - Slicer provider: slicer.md
+  - Extend steier:
+      - Writing a provider: providers.md
+      - Writing a state store: stores.md
+  - Understand steier:
+      - How steier works: how-it-works.md
+      - Limitations: limitations.md
+  - Contributing: contributing.md

@@ -11,6 +11,7 @@ steier needs Go 1.27. If `go version` shows an older Go, put 1.27 first on `PATH
 - Build and vet: `go build ./... && go vet ./...`
 - Test: `go test -race -p 2 ./...`. Keep parallelism at `-p 2`.
 - Run the CLI: `go run ./cmd/steier --dir <project> <command>`. Tests run the Slicer provider against `internal/slicertest`, a fake daemon on a unix socket. Never point a test at a real Slicer daemon.
+- Build the docs site: `uvx zensical==0.1.9 build --strict`, which writes `site/`. `mkdocs.yml` is the navigation, and every page lives in `docs/`. `.github/workflows/docs.yml` publishes it to GitHub Pages from `main`.
 - Regenerate the scenario golden file after an intended planner change: `go test ./internal/engine -run TestScenarios -update`, then read the diff.
 
 ## Ground rules
