@@ -387,22 +387,22 @@ func (e *Engine) Load(ctx context.Context, dir, stage string) (*Project, error) 
 		if !ok {
 			if src.Remote() {
 				if e.Remote == nil {
-					return nil, provider.Errorf("E_PROVIDER_UNLOCKED", "%s: %s has no pin: run steier lock", c.At, src)
+					return nil, errorAt("E_PROVIDER_UNLOCKED", c.At, "%s has no pin: run steier lock", src)
 				}
 				if l.dir, l.origin, err = e.Remote.Locate(ctx, src); err != nil {
-					return nil, fmt.Errorf("%s: %w", c.At, err)
+					return nil, wrapAt(c.At, err)
 				}
 			} else {
 				l.dir, l.origin = filepath.Join(dir, filepath.FromSlash(src.Dir)), provider.LocalOrigin(src.Dir)
 			}
 			if l.p, err = e.Open(l.dir); err != nil {
-				return nil, provider.Errorf("E_PROVIDER_LOAD", "%s: provider %s: %v", c.At, src, err)
+				return nil, errorAt("E_PROVIDER_LOAD", c.At, "provider %s: %v", src, err)
 			}
 			opened[src] = l
 		}
 		name := l.p.Schema().Name
 		if err := proj.Providers.Register(l.p, l.dir, l.origin); err != nil {
-			return nil, fmt.Errorf("%s: %w. %s names the other", c.At, err, first[name])
+			return nil, provider.WithAt(fmt.Errorf("%s: %w. %s names the other", c.At, err, first[name]), c.At)
 		}
 		if _, ok := first[name]; !ok {
 			first[name] = c.At
@@ -441,7 +441,7 @@ func (e *Engine) Sources(ctx context.Context, dir string) ([]provider.Source, er
 		for _, v := range c.Source.Values() {
 			src, err := provider.ParseSource(v, c.file)
 			if err != nil {
-				return nil, fmt.Errorf("%s: %w", c.At, err)
+				return nil, wrapAt(c.At, err)
 			}
 			if !seen[src] {
 				seen[src] = true
@@ -509,7 +509,7 @@ func (e *Engine) rewriteAll(ctx context.Context, dir string) (fstest.MapFS, []ca
 	for _, imp := range imports {
 		for _, f := range folders {
 			if strings.HasPrefix(imp.Spec, f) {
-				return nil, nil, provider.Errorf("E_IMPORT", "%s: %s is in a provider folder, not a module of the program. Call a provider's components on an instance of it", imp.At, imp.Spec)
+				return nil, nil, errorAt("E_IMPORT", imp.At, "%s is in a provider folder, not a module of the program. Call a provider's components on an instance of it", imp.Spec)
 			}
 		}
 	}
@@ -523,7 +523,7 @@ func (e *Engine) rewriteAll(ctx context.Context, dir string) (fstest.MapFS, []ca
 func stageSource(c call, stage string) (provider.Source, error) {
 	for _, v := range c.Source.Values() {
 		if _, err := provider.ParseSource(v, c.file); err != nil {
-			return provider.Source{}, fmt.Errorf("%s: %w", c.At, err)
+			return provider.Source{}, wrapAt(c.At, err)
 		}
 	}
 	return provider.ParseSource(c.Source.In(stage), c.file)
@@ -577,7 +577,7 @@ func (e *Engine) loadComponents(ctx context.Context, proj *Project, name string,
 		b, err := root.ReadFile(rel)
 		if err != nil {
 			if at, ok := from[rel]; ok {
-				return provider.Errorf("E_IMPORT", "%s: provider %s has no module %s", at, name, rel)
+				return errorAt("E_IMPORT", at, "provider %s has no module %s", name, rel)
 			}
 			return provider.Errorf("E_PROVIDER_LOAD", "provider %s: %v", name, err)
 		}
@@ -586,7 +586,7 @@ func (e *Engine) loadComponents(ctx context.Context, proj *Project, name string,
 			return err
 		}
 		if len(res.Providers) > 0 {
-			return provider.Errorf("E_PROVIDER_SOURCE", "%s: a provider's components load no provider. Pass the instances a component uses in its arguments", res.Providers[0].At)
+			return errorAt("E_PROVIDER_SOURCE", res.Providers[0].At, "a provider's components load no provider. Pass the instances a component uses in its arguments")
 		}
 		for _, imp := range res.Imports {
 			next, err := confine(rel, imp)
@@ -632,14 +632,14 @@ func (e *Engine) loadComponents(ctx context.Context, proj *Project, name string,
 // stays inside the folder, named in a static import.
 func confine(rel string, imp rewrite.Import) (string, error) {
 	if imp.Dynamic {
-		return "", provider.Errorf("E_IMPORT", "%s: a component imports its modules with import declarations, not import()", imp.At)
+		return "", errorAt("E_IMPORT", imp.At, "a component imports its modules with import declarations, not import()")
 	}
 	if !strings.HasPrefix(imp.Spec, "./") && !strings.HasPrefix(imp.Spec, "../") {
-		return "", provider.Errorf("E_IMPORT", "%s: %s is not a module of the provider's folder. A component imports only the folder's own modules, by a path starting with ./ or ../", imp.At, imp.Spec)
+		return "", errorAt("E_IMPORT", imp.At, "%s is not a module of the provider's folder. A component imports only the folder's own modules, by a path starting with ./ or ../", imp.Spec)
 	}
 	next := path.Join(path.Dir(rel), imp.Spec)
 	if !fs.ValidPath(next) || strings.Contains(imp.Spec, "\\") {
-		return "", provider.Errorf("E_IMPORT", "%s: %s is outside the provider's folder. A component imports only the folder's own modules", imp.At, imp.Spec)
+		return "", errorAt("E_IMPORT", imp.At, "%s is outside the provider's folder. A component imports only the folder's own modules", imp.Spec)
 	}
 	return next, nil
 }
@@ -737,6 +737,17 @@ func assetHash(dir, rel string) (string, error) {
 	}
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:]), nil
+}
+
+// errorAt is a load error at at, a location the rewriter writes: its
+// message leads with at, and it carries at's file and line.
+func errorAt(code, at, format string, args ...any) error {
+	return provider.WithAt(provider.Errorf(code, "%s: %s", at, fmt.Sprintf(format, args...)), at)
+}
+
+// wrapAt is err, keeping its code, at at, as errorAt places one.
+func wrapAt(at string, err error) error {
+	return provider.WithAt(fmt.Errorf("%s: %w", at, err), at)
 }
 
 // fail is a rule broken at at, as __fail reports one.

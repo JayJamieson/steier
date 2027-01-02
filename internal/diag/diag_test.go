@@ -3,6 +3,7 @@
 package diag
 
 import (
+	"errors"
 	"flag"
 	"io/fs"
 	"os"
@@ -12,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/JayJamieson/steier/internal/provider"
 )
 
 var update = flag.Bool("update", false, "rewrite the Errors section of docs/reference.md")
@@ -129,5 +132,16 @@ func TestReferenceMatches(t *testing.T) {
 	}
 	if got := doc[start:end]; got != want {
 		t.Errorf("the Errors section of docs/reference.md is not the catalog's. Run go test ./internal/diag -update. It is:\n%s\nand the catalog makes:\n%s", got, want)
+	}
+}
+
+func TestFromErrorCarriesItsPlace(t *testing.T) {
+	err := provider.WithAt(provider.Errorf("E_IMPORT", "steier.js:4:1: there is no module network.js in the project"), "steier.js:4:1")
+	d := FromError(err, Context{})
+	if d.Code != "E_IMPORT" || d.At != "steier.js:4" || d.Message != "steier.js:4:1: there is no module network.js in the project" {
+		t.Errorf("FromError = %+v", d)
+	}
+	if d := FromError(errors.New("no steier.js"), Context{}); d.Code != Unknown || d.At != "" {
+		t.Errorf("FromError of a bare error = %+v", d)
 	}
 }
