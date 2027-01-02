@@ -180,10 +180,10 @@ A driver exports what its schema needs: `apply`, `refresh` and `destroy` for typ
 | `apply` with `op: "update"` | `apply`, for a resource whose props, config, secrets or dependencies changed, or that `refresh --write` marked drifted | `timeouts.update`, else the type's, else 20 minutes |
 | `destroy` | `apply`, for a resource that left the program and for the delete half of a replace, and `destroy` | `timeouts.delete`, else the type's, else 20 minutes |
 | `refresh` | `refresh`, one row at a time | 20 minutes |
-| `read` | `plan` and `apply`, once per command for each distinct read name, config and arguments | 20 minutes |
+| `read` | `plan` and `apply`, once for each distinct read name, config and arguments in a plan, and once in an apply run. An `apply` that asks at a terminal, or that ends `incomplete`, also plans, so it calls each read twice. | 20 minutes |
 | `import` | `plan` and `apply`, for a resource with the `adopt` option and no row | 20 minutes |
 
-A replace calls `destroy` and then `apply` with `op: "create"`. `plan` never calls `apply`, `refresh` or `destroy`. Within one round of `apply`, every ready change runs at once, so a driver's calls run concurrently. Deletions run one at a time, dependents first. A call past its time limit stops where it is and fails with `E_TIMEOUT`, and steier does not try it again.
+A replace calls `destroy` and then `apply` with `op: "create"`. `plan` never calls `apply`, `refresh` or `destroy`. Within one round of `apply`, every ready change runs at once, so a driver's calls run concurrently. The deletions of resources that left the program, and those of `destroy`, run one at a time, dependents first. The delete half of a replace runs at once with the other changes of its round. A call past its time limit stops where it is and fails with `E_TIMEOUT`, and steier does not try it again.
 
 ### Errors
 

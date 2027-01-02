@@ -36,7 +36,7 @@ Branch on values known at plan, such as `steier.stage` or a read, where you can.
 
 ### A read does not see what the same command creates
 
-steier runs each read once per command for each distinct name, config and arguments, and reuses the answer for the rest of the command. A read that counts things, run in an `apply` that creates some, reports the count from before the apply. A read whose arguments hold a value known only after apply runs once that value exists.
+steier runs each read once for each distinct name, config and arguments in a plan, and once in an apply run, and reuses the answer for the rest of that plan or run. An `apply` at a terminal plans first, so it runs each read twice: once for the plan it shows, and once for the run. An `apply` that ends `incomplete` runs them again for the next plan it prints. A read that counts things, run in an `apply` that creates some, reports the count from before the apply. A read whose arguments hold a value known only after apply runs once that value exists.
 
 Run `steier plan` or `steier apply` again to read again.
 
