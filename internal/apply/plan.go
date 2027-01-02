@@ -16,15 +16,18 @@ import (
 	"strings"
 
 	"github.com/JayJamieson/steier/internal/engine"
+	"github.com/JayJamieson/steier/internal/provider"
 	"github.com/JayJamieson/steier/internal/state"
 )
 
-// Change is one thing a plan would do.
+// Change is one thing a plan would do. Options are the declared ones, for
+// a change that records them.
 type Change struct {
-	Key    string          `json:"key"`
-	Action engine.Action   `json:"action"`
-	At     string          `json:"at,omitempty"`
-	Props  json.RawMessage `json:"props,omitempty"`
+	Key     string          `json:"key"`
+	Action  engine.Action   `json:"action"`
+	At      string          `json:"at,omitempty"`
+	Props   json.RawMessage `json:"props,omitempty"`
+	Options engine.Options  `json:"options,omitzero"`
 }
 
 // View is a plan as the user reads it: the changes of one pass against the
@@ -65,13 +68,16 @@ func NewView(pl *engine.Plan, st *state.State) *View {
 	for _, d := range p.Decls {
 		declared[d.Key] = true
 		if d.Action != engine.Same {
-			v.Changes = append(v.Changes, Change{Key: d.Key, Action: d.Action, At: d.At, Props: d.Props})
+			v.Changes = append(v.Changes, Change{Key: d.Key, Action: d.Action, At: d.At, Props: d.Props, Options: d.Options})
 		}
 	}
 	if p.Stop == nil {
-		for _, k := range orphans(rows, declared) {
-			v.Changes = append(v.Changes, Change{Key: k, Action: engine.Delete})
+		leave, err := leaving(rows, declared)
+		if err != nil {
+			v.Stop = &engine.Stop{Kind: engine.StopError, Code: provider.Code(err), Message: err.Error()}
+			return v
 		}
+		v.Changes = append(v.Changes, leave...)
 		var out struct {
 			Outputs json.RawMessage `json:"outputs"`
 		}
@@ -84,12 +90,17 @@ func NewView(pl *engine.Plan, st *state.State) *View {
 	return v
 }
 
-// markStale turns "same" into "update" for a declaration whose dependency
-// was recreated after it was applied, or whose row refresh found drifted.
+// quiet reports whether an action leaves the thing itself alone, so what
+// depends on it need not wait for it.
+func quiet(a engine.Action) bool { return a == engine.Same || a == engine.Mark }
+
+// markStale turns "same" or "mark" into "update" for a declaration whose
+// dependency was recreated after it was applied, or whose row refresh found
+// drifted.
 func markStale(decls []engine.Decl, rows map[string]*state.Row) {
 	for i, d := range decls {
 		row := rows[d.Key]
-		if d.Action != engine.Same || row == nil {
+		if !quiet(d.Action) || row == nil {
 			continue
 		}
 		if row.Drifted {
@@ -103,6 +114,30 @@ func markStale(decls []engine.Decl, rows map[string]*state.Row) {
 			}
 		}
 	}
+}
+
+// leaving is what becomes of the rows the program no longer declares, in
+// the order orphans gives, or of every row when declared is nil, as in a
+// destroy. A protected row fails it with E_PROTECTED: its
+// protect comes off only in a deploy that still declares it.
+func leaving(rows map[string]*state.Row, declared map[string]bool) ([]Change, error) {
+	var out []Change
+	var protected []string
+	for _, k := range orphans(rows, declared) {
+		if rows[k].Protect {
+			protected = append(protected, k)
+			continue
+		}
+		out = append(out, Change{Key: k, Action: engine.Delete})
+	}
+	if len(protected) > 0 {
+		keys := strings.Join(protected, ", ")
+		if declared == nil {
+			return nil, provider.Errorf("E_PROTECTED", "%s is protected. Apply the program with protect taken off it, then destroy", keys)
+		}
+		return nil, provider.Errorf("E_PROTECTED", "%s is protected, and the program no longer declares it. Declare it without protect and apply, then remove it", keys)
+	}
+	return out, nil
 }
 
 // orphans are rows the program no longer declares, ordered so that a row is
@@ -224,9 +259,18 @@ func ReadSaved(path string) (*Saved, error) {
 }
 
 // covers says whether an approved action permits the action the apply is
-// about to take. A replace permits an update, which does less.
+// about to take. A replace permits an update, and either permits a mark,
+// each of which does less.
 func covers(approved, action engine.Action) bool {
-	return approved == action || (approved == engine.Replace && action == engine.Update)
+	switch {
+	case approved == action:
+		return true
+	case approved == engine.Replace:
+		return action == engine.Update || action == engine.Mark
+	case approved == engine.Update:
+		return action == engine.Mark
+	}
+	return false
 }
 
 // allows reports whether every change applied so far, plus next, fits one

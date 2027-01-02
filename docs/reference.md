@@ -28,10 +28,12 @@ The third argument is options, in the only forms they take:
 ```js
 slicer.vm.File("page", { /* props */ }, {
   dependsOn: [nginx],   // what resource calls returned, one or a list. Never a key
+  protect: true,        // a plan or a destroy that would delete or replace it fails (E_PROTECTED)
 })
 ```
 
 - `dependsOn` is for an order no value expresses. Props that use another resource's outputs already wait for it.
+- `protect` is steier's own guard, kept in the state, so it still holds once the program stops declaring the resource. Turning it on or off with nothing else changed is a `mark` in the plan, with no provider call. Taking it off is a deploy of its own: a plan that takes it off and replaces or deletes the resource fails. `steier stage rm` refuses a stage holding a protected resource, and `--force` forgets it, deleting nothing, as it does every other resource.
 - There is no other option. An unknown one, or a known one in another form, is `E_OPTION`.
 
 ## Known and pending values
@@ -65,6 +67,7 @@ Every `export` of `steier.js` is an output of the stack. `plan` and `apply` prin
 | `E_ID_DERIVED` | A resource ID is built from a resource output. |
 | `E_DUPLICATE_KEY` | Two resources share a key. |
 | `E_OPTION` | A resource's options name an option there is not, or give one in another form. |
+| `E_PROTECTED` | A plan, destroy or `stage rm` would delete or replace a protected resource. |
 | `E_SECRET_LEAK` | A secret handle reached a prop or config key that is not `secret` or `secretOk`. |
 | `E_SECRET_LITERAL` | A `secret` prop or config key got a literal instead of a handle. |
 | `E_SECRET_OP` | A secret handle was used in an operation other than joining text. |

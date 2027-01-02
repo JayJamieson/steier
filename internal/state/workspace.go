@@ -182,6 +182,15 @@ func (w *Workspace) RemoveStage(ctx context.Context, name string, force bool) (f
 		return 0, err
 	}
 	if n := s.Len(); n > 0 && !force {
+		var protected []string
+		for _, k := range s.Keys() {
+			if s.Get(k).Protect {
+				protected = append(protected, k)
+			}
+		}
+		if len(protected) > 0 {
+			return 0, provider.Errorf("E_PROTECTED", "stage %s holds %d resource(s), and %s is protected, so steier destroy refuses it. --force forgets them all and deletes nothing", name, n, strings.Join(protected, ", "))
+		}
 		return 0, fmt.Errorf("stage %s holds %d resource(s). steier destroy --stage %s deletes them first, or --force forgets them and deletes nothing", name, n, name)
 	}
 	n := s.Len()

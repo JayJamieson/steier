@@ -14,6 +14,7 @@ import (
 
 var sigil = map[engine.Action]string{
 	engine.Create: "+", engine.Update: "~", engine.Replace: "-/+", engine.Delete: "-", engine.Same: "=",
+	engine.Mark: "*",
 }
 
 func compact(b json.RawMessage) string {
@@ -41,18 +42,15 @@ func writeView(w io.Writer, v *apply.View, indent string) {
 		return
 	}
 	if st := v.Stop; st != nil && st.Kind == engine.StopError {
-		fmt.Fprintf(w, "%s%s at %s: %s\n", indent, st.Code, st.At, st.Message)
+		if st.At != "" {
+			fmt.Fprintf(w, "%s%s at %s: %s\n", indent, st.Code, st.At, st.Message)
+		} else {
+			fmt.Fprintf(w, "%s%s: %s\n", indent, st.Code, st.Message)
+		}
 		return
 	}
 	for _, ch := range v.Changes {
-		if ch.At != "" {
-			fmt.Fprintf(w, "%s  %-3s %s  (%s)\n", indent, sigil[ch.Action], ch.Key, ch.At)
-		} else {
-			fmt.Fprintf(w, "%s  %-3s %s\n", indent, sigil[ch.Action], ch.Key)
-		}
-		if ch.Action != engine.Delete {
-			fmt.Fprintf(w, "%s        %s\n", indent, compact(ch.Props))
-		}
+		writeChange(w, ch, indent)
 	}
 	switch st := v.Stop; {
 	case st != nil && st.Kind == engine.StopPlain:
@@ -64,6 +62,20 @@ func writeView(w io.Writer, v *apply.View, indent string) {
 		}
 	default:
 		fmt.Fprintf(w, "%s  %d change(s). outputs %s\n", indent, len(v.Changes), compact(v.Outputs))
+	}
+}
+
+func writeChange(w io.Writer, ch apply.Change, indent string) {
+	if ch.At != "" {
+		fmt.Fprintf(w, "%s  %-3s %s  (%s)\n", indent, sigil[ch.Action], ch.Key, ch.At)
+	} else {
+		fmt.Fprintf(w, "%s  %-3s %s\n", indent, sigil[ch.Action], ch.Key)
+	}
+	switch ch.Action {
+	case engine.Create, engine.Update, engine.Replace:
+		fmt.Fprintf(w, "%s        %s\n", indent, compact(ch.Props))
+	case engine.Mark:
+		fmt.Fprintf(w, "%s        protect %v\n", indent, ch.Options.Protect)
 	}
 }
 
