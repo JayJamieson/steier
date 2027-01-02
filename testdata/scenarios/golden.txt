@@ -327,3 +327,8 @@
       create  site.page.Page:configured/page props={"title":"A"}  (site/components.js:5)
       create  fake.dns.Record:old/record props={"name":"old","value":"new"}  (site/components.js:2)
       E_PROVIDER_NEEDS_CONFIG at site/components.js:5: site.page.Page needs config url of provider site, which steier.provider was not given
+== 68-component-outputs
+   expect: the component gets core's outputs whole in its args and reads only domain, as plain known data, so the page's title is known and only domain is a use. zone and ips, never read, are not pinned. 
+      create  site.page.Page:blog/page props={"title":"blog on example.com"}  (site/components.js:2)
+      uses ../core@dev domain
+      complete, outputs={"outputs":{"blog":{"$pending":"site.page.Page:blog/page.url"}},"deps":["site.page.Page:blog/page"]}
