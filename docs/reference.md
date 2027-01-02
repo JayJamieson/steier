@@ -32,6 +32,7 @@ slicer.vm.File("page", { /* props */ }, {
   retain: true,         // leaving the program, or a destroy, forgets it and leaves it live
   renamedFrom: "slicer.vm.File:index",   // its old key: the same resource, moved, with no provider call
   timeouts: { create: "30m", delete: "10m" },   // the longest each of create, update, delete may take
+  retry: { attempts: 5 },   // tries, 1 to 50, of an error the provider declares transient. 5 means the same
 })
 ```
 
@@ -40,6 +41,7 @@ slicer.vm.File("page", { /* props */ }, {
 - `retain`: once the resource leaves the program, or on a destroy, steier drops its row and calls no provider. The plan shows it as a `forget` and names its physical ID, so it can be found again. steier then knows nothing of it. A replace still deletes it: `protect` guards against that. `protect` is checked first: a resource that is both is neither deleted nor forgotten while it is protected. Turning `retain` on or off alone is a `mark`, as with `protect`.
 - `renamedFrom` is the key the resource had, with its component prefix, such as `slicer.vm.File:site/index`, and of the same type. The plan shows a `move`, and apply gives the row the new key with no provider call. The row keeps its generation, and rows that depended on the old key now name the new one, so nothing else changes. A prop that differs too is an update or a replace after the move. Once applied the option does nothing, and it can be taken off. When neither key has a row, as in a new stage or after a destroy, the resource is created. It is `E_RENAME` when both keys have a row, when the old key is still declared, or when two resources name the same old key.
 - `timeouts` takes `create`, `update` and `delete`, each a duration in whole numbers with units `h`, `m`, `s` or `ms`, such as `"30m"` or `"1h30m"`. One left out is the type's own, which `steier schema <type>` shows, and with neither a provider call has 20 minutes. A replace's delete keeps to the delete timeout and its create to the create timeout. A call past its timeout fails with `E_TIMEOUT`. What it started is left as a crash would leave it, and running apply again picks it up. The row keeps the option, so the delete after the program drops the resource keeps to it too. Changing only `timeouts` is a `mark`.
+- `retry` counts tries, the first included, of a create, update or delete that fails with an error its provider declares transient, such as a rate limit. It waits 1s before the second try and doubles the wait each time, up to 30s. Any other error, and a call past its timeout, is not tried again. Without the option a call is tried once. A failure after the last try says how many there were. `steier abort` and Ctrl-C stop the retries. The row keeps the option, as it keeps `timeouts`, and changing only `retry` is a `mark`.
 - There is no other option. An unknown one, or a known one in another form, is `E_OPTION`.
 
 ## Known and pending values
