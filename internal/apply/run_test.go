@@ -105,9 +105,17 @@ func TestApplyConvergesAndIsIdempotent(t *testing.T) {
 	if string(res.Outputs) != `{"url":"https://api.fn.fake/"}` {
 		t.Errorf("outputs = %s", res.Outputs)
 	}
+	statePath := filepath.Join(f.dir, ".steier", "stages", "dev", "state.json")
+	first, _ := os.ReadFile(statePath)
+	if got := string(f.runner.State.StackOutputs()); got != `{"url":"https://api.fn.fake/"}` {
+		t.Errorf("the state recorded outputs %s", got)
+	}
 	again := f.mustConverge()
 	if again.Rounds != 1 || len(changed(again)) != 0 {
 		t.Errorf("a second apply changed %v in %d rounds", changed(again), again.Rounds)
+	}
+	if second, _ := os.ReadFile(statePath); string(second) != string(first) {
+		t.Errorf("a second apply wrote the state:\n%s\nthen\n%s", first, second)
 	}
 
 	found := false
@@ -223,8 +231,14 @@ func TestOrphansAndDestroy(t *testing.T) {
 		t.Errorf("plan = %s", got)
 	}
 	f.mustConverge()
+	if f.runner.State.StackOutputs() == nil {
+		t.Error("the apply recorded no outputs")
+	}
 	if res := f.runner.Destroy(context.Background()); res.Status != Converged || f.runner.State.Len() != 0 || len(f.fake.Physicals()) != 0 {
 		t.Errorf("destroy = %+v, state %v, live %v", res, f.runner.State.Keys(), f.fake.Physicals())
+	}
+	if out := f.runner.State.StackOutputs(); out != nil {
+		t.Errorf("destroy left the outputs %s", out)
 	}
 }
 
