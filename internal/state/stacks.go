@@ -9,8 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
+
+	"github.com/JayJamieson/steier/internal/provider"
 )
 
 // StackRead is another stack a stage's program reads with steier.outputs,
@@ -49,12 +53,19 @@ func sameJSON(a, b json.RawMessage) bool {
 	return bytes.Equal(ca.Bytes(), cb.Bytes())
 }
 
-// StackOutputs returns the outputs as of the last converged apply, or nil
-// when nothing is deployed.
+// StackOutputs returns the outputs as of the last converged apply, as
+// compact JSON, or nil when nothing is deployed.
 func (s *State) StackOutputs() json.RawMessage {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.Outputs
+	if s.Outputs == nil {
+		return nil
+	}
+	var c bytes.Buffer
+	if json.Compact(&c, s.Outputs) != nil {
+		return s.Outputs
+	}
+	return c.Bytes()
 }
 
 // StackReads returns a copy of the other stacks this stage may hold a
@@ -201,4 +212,106 @@ func (s *Stage) UpdateConsumers(ctx context.Context, deployed bool, fn func(map[
 			return nil
 		}
 	}
+}
+
+// Stacks reads other stacks for one stage of this project: their outputs,
+// each through its own project's store, and the reads they recorded.
+type Stacks struct {
+	ws    *Workspace
+	stage string
+}
+
+// Stacks returns the reader of other stacks for the stage named.
+func (w *Workspace) Stacks(stage string) *Stacks { return &Stacks{ws: w, stage: stage} }
+
+// Label names this stack and stage, as "<project>@<stage>".
+func (s *Stacks) Label() string { return s.ws.Project.Name + "@" + s.stage }
+
+// Open opens the stage of the project at path, from this project's
+// directory. A path with no project, or a project without that stage, is
+// E_STACK_GONE.
+func (s *Stacks) Open(path, stage string) (*Stage, error) {
+	dir := filepath.Join(s.ws.Dir, filepath.FromSlash(path))
+	ws := s.ws
+	if dir != s.ws.Dir {
+		other, err := Open(dir)
+		if err != nil {
+			return nil, provider.Errorf("E_STACK_GONE", "%s@%s: %v", path, stage, err)
+		}
+		other.LoadStore = s.ws.LoadStore
+		ws = other
+	}
+	st, err := ws.Stage(stage)
+	if err != nil {
+		return nil, provider.Errorf("E_STACK_GONE", "%s@%s: %v", path, stage, err)
+	}
+	return st, nil
+}
+
+// self reports whether dir and stage are this stack.
+func (s *Stacks) self(dir, stage string) bool {
+	return filepath.Clean(dir) == s.ws.Dir && stage == s.stage
+}
+
+// Outputs returns the project's name and the outputs of the stack at path
+// as of its last apply. One with nothing deployed is E_STACK_GONE, and one
+// whose recorded reads lead back to this stack is E_STACK_CYCLE. What it
+// returns has every secret value the other stage can resolve replaced
+// with ***, though its state holds only handles.
+func (s *Stacks) Outputs(ctx context.Context, path, stage string) (string, json.RawMessage, error) {
+	dir := filepath.Join(s.ws.Dir, filepath.FromSlash(path))
+	if s.self(dir, stage) {
+		return "", nil, provider.Errorf("E_STACK_CYCLE", "%s reads its own outputs. Read another stage, or move what it needs into another stack", s.Label())
+	}
+	st, err := s.Open(path, stage)
+	if err != nil {
+		return "", nil, err
+	}
+	other, err := st.Load(ctx)
+	if err != nil {
+		return "", nil, fmt.Errorf("%s@%s: %w", path, stage, err)
+	}
+	out := other.StackOutputs()
+	if out == nil {
+		return "", nil, provider.Errorf("E_STACK_GONE", "%s@%s: nothing is deployed in stage %s of %s. Apply it first", path, stage, stage, st.Project)
+	}
+	label := st.Project + "@" + stage
+	if chain := s.reaches(ctx, dir, other.StackReads(), map[string]bool{}); chain != nil {
+		return "", nil, provider.Errorf("E_STACK_CYCLE", "%s reads %s, which reads %s. Two stacks cannot read each other: move what they share into a third", s.Label(), label, strings.Join(chain, ", which reads "))
+	}
+	return st.Project, json.RawMessage(st.Secrets().Redact(string(out))), nil
+}
+
+// reaches follows the reads recorded by the stack in dir, and those of the
+// stacks they name, and returns the chain of stacks that leads back to
+// this one, ending with it. A stack it cannot open cannot be part of a
+// cycle, and is passed over.
+func (s *Stacks) reaches(ctx context.Context, dir string, reads []StackRead, seen map[string]bool) []string {
+	for _, r := range reads {
+		next := filepath.Join(dir, filepath.FromSlash(r.Path))
+		if s.self(next, r.Stage) {
+			return []string{s.Label()}
+		}
+		if seen[next+"@"+r.Stage] {
+			continue
+		}
+		seen[next+"@"+r.Stage] = true
+		ws, err := Open(next)
+		if err != nil {
+			continue
+		}
+		ws.LoadStore = s.ws.LoadStore
+		st, err := ws.Stage(r.Stage)
+		if err != nil {
+			continue
+		}
+		state, err := st.Load(ctx)
+		if err != nil {
+			continue
+		}
+		if chain := s.reaches(ctx, next, state.StackReads(), seen); chain != nil {
+			return append([]string{st.Project + "@" + r.Stage}, chain...)
+		}
+	}
+	return nil
 }

@@ -256,8 +256,8 @@ func NewLookups() *Lookups {
 
 // Stacks reads other stacks' outputs for the stage being planned. path is
 // the other project's directory from this one's, as the program wrote it.
-// An error's code is the program's: E_STACK_GONE, E_STACK_CYCLE, or
-// another.
+// An error's code is the program's, such as E_STACK_GONE or
+// E_STACK_CYCLE. One without a code is E_READ.
 type Stacks interface {
 	Outputs(ctx context.Context, path, stage string) (project string, outputs json.RawMessage, err error)
 }
@@ -558,7 +558,7 @@ func (e *Engine) ReadStack(ctx context.Context, path, stage string) StackResult 
 	if err != nil {
 		code := provider.Code(err)
 		if code == "" {
-			code = "E_STACK_GONE"
+			code = "E_READ"
 		}
 		return StackResult{Error: &Failure{code, err.Error()}}
 	}

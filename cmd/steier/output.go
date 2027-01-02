@@ -50,6 +50,19 @@ func writeView(w io.Writer, v *apply.View, indent string) {
 		}
 		return
 	}
+	stacks := make([]string, 0, len(v.Pins))
+	for k := range v.Pins {
+		stacks = append(stacks, k)
+	}
+	sort.Strings(stacks)
+	for _, k := range stacks {
+		names := make([]string, 0, len(v.Pins[k]))
+		for n := range v.Pins[k] {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		fmt.Fprintf(w, "%s  reads %s: %s\n", indent, k, strings.Join(names, ", "))
+	}
 	for _, ch := range v.Changes {
 		writeChange(w, ch, indent)
 	}

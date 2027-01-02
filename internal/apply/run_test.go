@@ -207,7 +207,7 @@ func TestSavedPlanHoldsTheRun(t *testing.T) {
 
 	f.write(program)
 	proj = f.project()
-	onlyBucket := &Saved{Stage: "dev", Fingerprint: Fingerprint(proj, f.runner.State),
+	onlyBucket := &Saved{Stage: "dev", Fingerprint: Fingerprint(proj, f.runner.State, nil),
 		Branches: []map[string]engine.Action{{"fake.s3.Bucket:assets": engine.Create}}}
 	res := f.runner.Apply(ctx, proj, onlyBucket)
 	if res.Status != Incomplete || !strings.Contains(res.Message, "create fake.lambda.Function:api") || res.Next == nil {
@@ -473,7 +473,7 @@ func TestSavedPlanApprovesAMoveAndAnUpdate(t *testing.T) {
 	// A plan approving only the move stops before the update.
 	f.write(`steier.provider("./fake").s3.Bucket("assets", { name: "assets" }, { renamedFrom: "fake.s3.Bucket:media" })` + "\n")
 	proj = f.project()
-	onlyMove := &Saved{Stage: "dev", Fingerprint: Fingerprint(proj, f.runner.State),
+	onlyMove := &Saved{Stage: "dev", Fingerprint: Fingerprint(proj, f.runner.State, nil),
 		Branches: []map[string]engine.Action{{"fake.s3.Bucket:media": engine.Move}}}
 	res = f.runner.Apply(ctx, proj, onlyMove)
 	if res.Status != Incomplete || !strings.Contains(res.Message, "update fake.s3.Bucket:assets") || f.runner.State.Get("fake.s3.Bucket:assets") == nil {
@@ -774,7 +774,7 @@ func TestSavedPlanHoldsAnAdoption(t *testing.T) {
 	}
 	// A plan that approves only the update, with no adoption, stops before
 	// the adoption.
-	onlyUpdate := &Saved{Stage: "dev", Fingerprint: Fingerprint(proj, f.runner.State),
+	onlyUpdate := &Saved{Stage: "dev", Fingerprint: Fingerprint(proj, f.runner.State, nil),
 		Branches: []map[string]engine.Action{{"fake.s3.Bucket:assets": engine.Update}}}
 	if res := f.runner.Apply(ctx, proj, onlyUpdate); res.Status != Incomplete || !strings.Contains(res.Message, "adopt fake.s3.Bucket:assets@bucket-7") {
 		t.Errorf("apply of an unapproved adoption = %+v", res)
