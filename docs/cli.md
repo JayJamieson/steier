@@ -394,4 +394,4 @@ With no run holding the lock, `abort` prints `nothing to abort: no run holds the
 | `STEIER_GITHUB_API` | The GitHub REST API's base URL, for GitHub Enterprise. The default is `https://api.github.com`. |
 | `STEIER_JOURNAL_DIR` | A directory that receives one ajar journal for each provider or store call, named for the provider's name or the store's folder, and the function, such as `slicer-apply-2979339423.jsonl`. A journal records what the call's sandbox did, and holds no secret values. Leave it unset in normal use. |
 
-Ctrl-C (SIGINT) and SIGTERM cancel the running command.
+Ctrl-C (SIGINT) and SIGTERM cancel the running command. At a `[y/N]` prompt, Ctrl-C does not end the command, which still waits for Enter. An answer other than `y` or `yes` then changes nothing. The answer `y` starts a run that fails on its first provider call or pass.
