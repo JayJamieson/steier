@@ -8,6 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/JayJamieson/steier/internal/pin"
+	"github.com/JayJamieson/steier/internal/pintest"
 )
 
 // journal is a provider with only components. Week uses the notes
@@ -82,6 +85,65 @@ export const week = journal.Week("w1", { notes, days: ["monday"] })
 	if strings.Contains(before, `"journal"`) {
 		t.Errorf("the state records journal, which has no rows:\n%s", before)
 	}
+
+	e.want(0, []string{"destroy", "--yes"}, "destroyed")
+	if held := api.held(); len(held) != 0 {
+		t.Fatalf("destroy left %v", held)
+	}
+}
+
+// TestRemoteComponents applies components of providers fetched from a fake
+// of GitHub: the notes provider's, from the cache folder its pin loads, and
+// those of a provider with only components, which has no driver.js.
+func TestRemoteComponents(t *testing.T) {
+	api := &notesAPI{notes: map[string]map[string]string{}}
+	srv := httptest.NewServer(api)
+	t.Cleanup(srv.Close)
+	gh := pintest.NewGitHub(t)
+	repo := map[string]string{}
+	for name, body := range pintest.ReadDir(t, filepath.Join("..", "..", "docs", "example-provider", "notes")) {
+		repo["notes/"+name] = body
+	}
+	for name, body := range journal {
+		repo["journal/"+name] = body
+	}
+	first := gh.Push("acme/providers", "main", repo)
+
+	e := &e2e{t: t, bin: buildSteier(t), dir: filepath.Join(t.TempDir(), "notes"), journals: t.TempDir()}
+	e.env = []string{pin.CacheEnv + "=" + t.TempDir(), pin.GitHubAPIEnv + "=" + gh.URL}
+	e.want(0, []string{"init"}, "initialized project notes")
+	if r := e.run("notes-secret\n", "secret", "set", "notes_token"); r.code != 0 {
+		t.Fatalf("secret set: %+v", r)
+	}
+	e.write("steier.js", `const notes = steier.provider("github.com/acme/providers/notes@main", { url: "`+srv.URL+`", token: steier.secret("notes_token") })
+const journal = steier.provider("github.com/acme/providers/journal@main")
+export const week = journal.Week("w1", { notes, days: ["monday", "tuesday"] })
+`)
+	e.want(0, []string{"lock"}, "pinned   github.com/acme/providers/notes@main  notes at "+first[:12], "pinned   github.com/acme/providers/journal@main  journal at "+first[:12])
+	e.want(0, []string{"schema"}, "component  journal.Week", "component  notes.Thread")
+	e.want(0, []string{"plan"},
+		"+   notes.note.Note:w1/days/post-2  (github.com/acme/providers/notes@main/components.js:12)",
+		"+   notes.note.Note:w1/days/index  (github.com/acme/providers/notes@main/components.js:13)", "3 change(s)")
+	e.want(0, []string{"apply", "--yes"}, "converged")
+	if held := api.held(); len(held) != 3 {
+		t.Fatalf("the API holds %v", held)
+	}
+	e.want(0, []string{"apply", "--yes"}, "converged in 1 round(s)")
+
+	// An error inside a fetched component names its file by the source.
+	moved := map[string]string{}
+	for name, body := range repo {
+		moved[name] = body
+	}
+	moved["journal/components.js"] = strings.Replace(journal["components.js"], "  return", `  notes.note.Note("cover", { title: id, colour: "red" })
+  return`, 1)
+	gh.Push("acme/providers", "main", moved)
+	planFile := filepath.Join(e.dir, "plan.json")
+	e.want(0, []string{"plan", "--out", planFile}, "saved to")
+	e.want(0, []string{"lock", "--update"}, "updated  github.com/acme/providers/journal@main")
+	// The saved plan covers each pin, so it is stale.
+	e.want(1, []string{"apply", "--plan", planFile}, "E_PLAN_STALE")
+	e.want(1, []string{"plan"}, "E_UNKNOWN_PROP at github.com/acme/providers/journal@main/components.js:4", "has no prop colour")
 
 	e.want(0, []string{"destroy", "--yes"}, "destroyed")
 	if held := api.held(); len(held) != 0 {
