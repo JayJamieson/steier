@@ -11,7 +11,7 @@ steier <command> [arguments] [flags]
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `--dir <project>` | `.` | The project directory, the one that holds `steier.json`. |
-| `--json` | off | Print one JSON document to stdout and nothing else there. Errors are JSON too. A command never asks a question with `--json`. |
+| `--json` | off | Print one JSON document to stdout and nothing else there. Errors are JSON too, except an unknown command or flag. `apply` and `destroy` never ask before they change anything with `--json`, but `secret set` still prompts for the value at a terminal. |
 
 Commands that use a stage also take this flag:
 
@@ -21,7 +21,7 @@ Commands that use a stage also take this flag:
 
 The stage commands are `plan`, `apply`, `destroy`, `refresh`, `status`, `schema`, `secret` and `abort`. `init`, `reference`, `stage` and `lock` reject `--stage`.
 
-A flag may come before the command, between arguments, or after them, as in `steier --dir web plan` and `steier stage rm prod --force`. A flag takes one dash or two. An unknown flag is a usage error, with exit code 2.
+A flag may come between arguments or after them, as in `steier stage rm prod --force`. Before the command, only `--dir`, `--stage` and flags that take no value may come, as in `steier --dir web plan`. steier reads the word after any other flag, such as `--out` or `--plan`, as the command, so `steier --out plan.json plan` is an unknown command. A flag takes one dash or two. An unknown flag is a usage error, with exit code 2.
 
 `steier --version`, `steier -version` and `steier version` print the version. `steier --help`, `steier -h` and `steier help` print the usage to stdout and exit 0. `steier` with no command prints the usage to stderr and exits 2.
 
@@ -69,7 +69,7 @@ With `--json`, the same error goes to stdout:
 }
 ```
 
-`code` is left out when the error has none. A usage error, and an error of `schema` or `abort` that names what is missing, prints only `{ "error": "..." }`.
+`code` is left out when the error has none. A usage error that a command reports, such as `steier stage` with no subcommand, and an error of `schema` or `abort` that names what is missing, print only `{ "error": "..." }`. An unknown command and an unknown flag print plain text to stderr and nothing to stdout, even with `--json`.
 
 A plan that breaks a rule, and a change that fails during `apply` or `destroy`, are part of the command's normal output instead. They print to stdout, or go in `diagnostics` with `--json`. Each diagnostic is `{ code, at, key, message, fix, blocked }`, and `at` and `key` are left out when empty. [The reference](reference.md#errors) lists every code.
 
@@ -209,9 +209,9 @@ The `plan` object has these fields:
 | `pins` | The outputs of other stacks that the plan used, by stack, with a hash of each value. |
 | `error` | The message, when the program could not run at all. |
 
-`saved` is the `--out` path, or `""`. `diagnostics` lists every rule the plan broke, previews included, each `{ code, at, message, fix }`.
+`saved` is the `--out` path, or `""` without `--out`. A plan that fails writes no file, but `saved` still holds the path. `diagnostics` lists every rule the plan broke, previews included, each `{ code, at, message, fix }`.
 
-Exit code 0 means the plan ran, including a plan that stops at a cut. Exit code 1 means the program failed or broke a rule.
+Exit code 0 means the plan ran, including a plan that stops at a cut. Exit code 1 means the program failed or broke a rule. A rule broken only in a preview leaves the exit code at 0, and `--out` saves the plan. `diagnostics` still lists the rule.
 
 ## apply
 
@@ -226,7 +226,7 @@ Makes what the program declares exist. It takes the stage lock, runs the changes
 | `--plan <file>` | Apply only what the saved plan approved. The run fails with `E_PLAN_STALE` if the program, a provider, a provider's pin, the state or another stack's output that the plan used has changed, and with `E_SECRET_ROTATED` if a secret the plan's props take has a new value. Both checks run before any change. |
 | `--yes`, `-y` | Do not ask first. |
 
-At a terminal, without `--plan` or `--yes`, `apply` prints the plan and asks `apply these changes? [y/N]`. A plan with no changes that reaches the end of the program exits 0 without asking. What you approve, at the prompt or with `--plan`, bounds the run. A round whose changes fit no approved preview stops the run as `incomplete`.
+At a terminal, without `--plan` or `--yes`, `apply` prints the plan and asks `apply these changes? [y/N]`. A plan with no changes that reaches the end of the program exits 0 without asking and without a run, so `apply` saves nothing, not even outputs that changed. `steier apply --yes` saves them. What you approve, at the prompt or with `--plan`, bounds the run. A round whose changes fit no approved preview stops the run as `incomplete`.
 
 `apply` prints each round and each change as it finishes:
 
@@ -368,7 +368,7 @@ Stores a secret's value for the stage in `.steier/stages/<stage>/secrets.json`, 
 stored secret slicer_token for stage dev. STEIER_SECRET_SLICER_TOKEN overrides it.
 ```
 
-A name is letters, digits, `_`, `.` and `-`, up to 128 characters. An empty value fails. `--json` prints `{ "set": "<name>", "stage": "<stage>" }`. See [Stages and secrets](stages-and-secrets.md).
+A name is letters, digits, `_`, `.` and `-`, up to 128 characters, and starts with a letter, a digit or `_`. An empty value fails. `--json` prints `{ "set": "<name>", "stage": "<stage>" }`. See [Stages and secrets](stages-and-secrets.md).
 
 ## abort
 
@@ -394,4 +394,4 @@ With no run holding the lock, `abort` prints `nothing to abort: no run holds the
 | `STEIER_GITHUB_API` | The GitHub REST API's base URL, for GitHub Enterprise. The default is `https://api.github.com`. |
 | `STEIER_JOURNAL_DIR` | A directory that receives one ajar journal for each provider or store call, named for the provider's name or the store's folder, and the function, such as `slicer-apply-2979339423.jsonl`. A journal records what the call's sandbox did, and holds no secret values. Leave it unset in normal use. |
 
-Ctrl-C (SIGINT) and SIGTERM cancel the running command.
+Ctrl-C (SIGINT) and SIGTERM cancel the running command. At a `[y/N]` prompt, Ctrl-C does not end the command, which still waits for Enter. An answer other than `y` or `yes` then changes nothing. The answer `y` starts a run that fails on its first provider call or pass.

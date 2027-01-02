@@ -12,7 +12,7 @@ Write the program as ES modules that import each other by paths starting with `.
 
 ### Every JavaScript file in the project is parsed
 
-steier parses every `.js` file in the project when it loads the program, including files nothing imports. It skips folders whose names start with `.`, the folders `out` and `node_modules`, and provider folders. A syntax error in any other `.js` file fails every command with `E_SYNTAX`, and so fails `steier lock`.
+steier parses every `.js` file in the project when it loads the program, including files nothing imports. It skips folders whose names start with `.`, the folders `out` and `node_modules`, and provider folders. A syntax error in any other `.js` file fails `plan`, `apply`, `schema` and `lock` with `E_SYNTAX`. Commands that do not load the program, such as `status`, `refresh`, `destroy` and `secret`, still run.
 
 Keep JavaScript that is not part of the program in a folder steier skips.
 
@@ -36,7 +36,7 @@ Branch on values known at plan, such as `steier.stage` or a read, where you can.
 
 ### A read does not see what the same command creates
 
-steier runs each read once per command for each distinct name, config and arguments, and reuses the answer for the rest of the command. A read that counts things, run in an `apply` that creates some, reports the count from before the apply. A read whose arguments hold a value known only after apply runs once that value exists.
+steier runs each read once for each distinct name, config and arguments in a plan, and once in an apply run, and reuses the answer for the rest of that plan or run. An `apply` at a terminal plans first, so it runs each read twice: once for the plan it shows, and once for the run. An `apply` that ends `incomplete` runs them again for the next plan it prints. A read that counts things, run in an `apply` that creates some, reports the count from before the apply. A read whose arguments hold a value known only after apply runs once that value exists.
 
 Run `steier plan` or `steier apply` again to read again.
 
@@ -82,7 +82,7 @@ A new value of a secret in a provider's config, such as Slicer's `token`, change
 
 ### The local state file needs a Unix system
 
-Without a store, steier takes a `flock` on the stage's lock file and on `state.json.lock` before each write. On a system that is not Unix, both fail, so `apply`, `destroy`, `refresh --write` and `stage rm` cannot run. A state store's lease needs no `flock`.
+Without a store, steier takes a `flock` on the stage's lock file and on `state.json.lock` before each write. On a system that is not Unix, both fail, so `apply`, `destroy`, `refresh --write`, `stage rm`, `status` and `abort` cannot run. A state store's lease needs no `flock`.
 
 Use a state store on such a system.
 
@@ -126,7 +126,9 @@ An apply that has not converged after 50 rounds fails with `gave up after 50 rou
 
 A create, update or delete with no `timeouts` option and no timeout in its type's schema fails with `E_TIMEOUT` after 20 minutes. A read, an import and a refresh always have 20 minutes.
 
-Set the `timeouts` option on a resource that takes longer.
+Each request a driver sends through `steier:http` also has a limit, 10 minutes unless the driver sets `timeout`. A request past it fails the call with `E_HTTP`, whatever the `timeouts` option says. The Slicer driver sets a longer limit only on a VM create, so a Slicer Exec whose command runs longer than 10 minutes fails.
+
+Set the `timeouts` option on a resource that takes longer, when each of its driver's requests finishes within the request's limit.
 
 ## Drift and adoption
 

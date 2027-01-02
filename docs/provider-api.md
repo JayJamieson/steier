@@ -11,7 +11,7 @@ This page is the contract between steier and a provider folder. It lists the fil
 | `components.js` | no | An ES module whose exports are [components](components.md). |
 | other `.js` files | no | Modules that `driver.js` or `components.js` import by a path starting with `./` or `../`. |
 
-steier loads a folder when a program names it in `steier.provider`, or when the state records it for a resource the program no longer declares. A folder with no `schema.json`, a `schema.json` that steier refuses, or types and reads without a `driver.js` fails the load with `E_PROVIDER_LOAD`. So does a folder with no types, no reads and no `components.js`, since it offers nothing.
+steier loads a folder when a program names it in `steier.provider`, or when the state records it for a resource the program no longer declares. A folder with no `schema.json`, a `schema.json` that steier refuses, or types and reads without a `driver.js` fails the load with `E_PROVIDER_LOAD`. So does a folder with no types, no reads and no `components.js`, since it offers nothing. A folder that steier loads only because the state records it fails without a code when it has no `schema.json`, a refused one, or no `driver.js`, so `--json` shows the diagnostic as `E_FAILED`.
 
 The `name` in `schema.json` names the provider, not the folder. One stage uses one source for each name. Two sources that give one name are `E_PROVIDER_VERSION_CONFLICT`.
 
@@ -180,10 +180,10 @@ A driver exports what its schema needs: `apply`, `refresh` and `destroy` for typ
 | `apply` with `op: "update"` | `apply`, for a resource whose props, config, secrets or dependencies changed, or that `refresh --write` marked drifted | `timeouts.update`, else the type's, else 20 minutes |
 | `destroy` | `apply`, for a resource that left the program and for the delete half of a replace, and `destroy` | `timeouts.delete`, else the type's, else 20 minutes |
 | `refresh` | `refresh`, one row at a time | 20 minutes |
-| `read` | `plan` and `apply`, once per command for each distinct read name, config and arguments | 20 minutes |
+| `read` | `plan` and `apply`, once for each distinct read name, config and arguments in a plan, and once in an apply run. An `apply` that asks at a terminal, or that ends `incomplete`, also plans, so it calls each read twice. | 20 minutes |
 | `import` | `plan` and `apply`, for a resource with the `adopt` option and no row | 20 minutes |
 
-A replace calls `destroy` and then `apply` with `op: "create"`. `plan` never calls `apply`, `refresh` or `destroy`. Within one round of `apply`, every ready change runs at once, so a driver's calls run concurrently. Deletions run one at a time, dependents first. A call past its time limit stops where it is and fails with `E_TIMEOUT`, and steier does not try it again.
+A replace calls `destroy` and then `apply` with `op: "create"`. `plan` never calls `apply`, `refresh` or `destroy`. Within one round of `apply`, every ready change runs at once, so a driver's calls run concurrently. The deletions of resources that left the program, and those of `destroy`, run one at a time, dependents first. The delete half of a replace runs at the same time as the other changes of its round. A call past its time limit stops where it is and fails with `E_TIMEOUT`, and steier does not try it again.
 
 ### Errors
 

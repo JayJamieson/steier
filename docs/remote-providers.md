@@ -33,7 +33,7 @@ pinned   github.com/JayJamieson/steier/providers/slicer@main  slicer at b89376cd
 
 `steier lock` asks GitHub for the commit that the ref names, fetches that commit, and writes the commit and a SHA-256 digest of the provider folder to `steier.lock`. Your commit and digest will differ from the ones shown here. Commit `steier.lock`.
 
-Until you run `steier lock`, every other command fails on the source:
+Until you run `steier lock`, `plan`, `apply` and `schema` fail on the source:
 
 ```text
 steier: E_PROVIDER_UNLOCKED: steier.js:1:16: github.com/JayJamieson/steier/providers/slicer@main has no pin in steier.lock: run steier lock
@@ -112,6 +112,6 @@ The state records the source and the pin that each provider was applied with. Th
 
 steier keeps each fetched provider folder in a cache, keyed by the folder's digest, so projects and worktrees on one machine share a copy. The cache is `$STEIER_CACHE_DIR`, or `steier` in your user cache directory, such as `~/.cache/steier` on Linux.
 
-Only `steier lock` resolves a ref. Every other command loads the folder that the pin names from the cache, or fetches the pinned commit or URL when the cache lacks it, as on a fresh checkout. A fetched or cached folder whose digest differs from its pin fails with `E_LOCK_MISMATCH`. If the source changed on purpose, such as a tag that was moved, run `steier lock --update` and commit `steier.lock`.
+Only `steier lock` resolves a ref. Every other command that loads the provider takes the folder that the pin names from the cache, or fetches it when the cache lacks it, as on a fresh checkout. A GitHub source is fetched at its pinned commit, so a branch or tag that moved changes nothing until `steier lock --update`. An archive URL is fetched as it is now. A fetched or cached folder whose digest differs from its pin fails with `E_LOCK_MISMATCH`, as when an archive URL now serves another file. If the archive changed on purpose, run `steier lock --update` and commit `steier.lock`.
 
 [Project files](project-files.md#steierlock) describes the format of `steier.lock`.

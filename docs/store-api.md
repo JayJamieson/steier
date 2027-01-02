@@ -102,7 +102,7 @@ Props and config keep secret handles, never values. The document holds no secret
 Each call runs in a new ajar sandbox that steier closes before the call returns, with the same globals and modules as a driver, which [Provider API](provider-api.md#the-sandbox) lists. The differences are these:
 
 - `steier:http` resolves the handles in `config` with the secrets of the stage it serves. For another project's stage, those are that project's secrets on this machine.
-- `console` output is discarded.
+- `console` output goes to steier's standard error as log lines, as a driver's does, tagged with `store=<folder>`.
 - Each call may run for 20 minutes.
 
 With `STEIER_JOURNAL_DIR` set, each call writes a journal named `<folder>-<function>-<random>.jsonl`, such as `http-write-1234.jsonl`.
