@@ -110,7 +110,10 @@ func TestLeaseLocksAndAborts(t *testing.T) {
 	}
 }
 
-func TestLeaseRebasesOnlyAnAbort(t *testing.T) {
+// TestLeaseConflictsOverARow changes a row under a run that holds its
+// lease: the save conflicts, and the run keeps the lease. merge_test.go
+// tests the rest of the rule.
+func TestLeaseConflictsOverARow(t *testing.T) {
 	leakcheck.Check(t)
 	ctx := context.Background()
 	a, _, store := sharedStages(t, LeaseTimes{})
@@ -122,7 +125,7 @@ func TestLeaseRebasesOnlyAnAbort(t *testing.T) {
 	defer la.Close()
 	store.edit(func(doc map[string]any) { doc["rows"] = map[string]any{"other": map[string]any{}} })
 	err = sa.Record(ctx, "a", &Row{}, "providers/x")
-	if !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "something other than a steier run") {
+	if !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "changed more than its consumers and lease.abort") {
 		t.Errorf("a save over a foreign change = %v", err)
 	}
 	if la.Lost() != nil {
