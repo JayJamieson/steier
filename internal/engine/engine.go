@@ -273,7 +273,8 @@ type Project struct {
 	// Digest hashes every file in the provider folders, so a saved plan
 	// goes stale when a provider changes.
 	Digest string
-	// names maps a call site's file and path to the provider's name.
+	// names maps each steier.provider call, by where it is, to the name
+	// of the provider its source names in the stage.
 	names map[string]string
 }
 
@@ -341,26 +342,45 @@ func (e *Engine) Load(ctx context.Context, dir, stage string) (*Project, error) 
 	}
 	m["__entry.js"] = &fstest.MapFile{Data: []byte(`import * as ns from "./` + EntryFile + `"; __steierOutputs(ns);`)}
 	proj := &Project{Dir: dir, Stage: stage, FS: m, Providers: provider.NewRegistry(), names: map[string]string{}}
-	opened := map[string]provider.Provider{}
+	opened := map[provider.Source]provider.Provider{}
 	for _, r := range refs {
-		pdir := filepath.Join(dir, filepath.Dir(filepath.FromSlash(r.file)), filepath.FromSlash(r.Path))
-		p, ok := opened[pdir]
+		src, err := stageSource(r.file, r.ProviderRef, stage)
+		if err != nil {
+			return nil, err
+		}
+		if src.Remote() {
+			return nil, provider.Errorf("E_PROVIDER_UNLOCKED", "%s: %s has no pin: run steier lock", r.At, src)
+		}
+		pdir := filepath.Join(dir, filepath.FromSlash(src.Dir))
+		p, ok := opened[src]
 		if !ok {
 			if p, err = e.Open(pdir); err != nil {
-				return nil, fmt.Errorf("%s: provider %s: %w", r.At, r.Path, err)
+				return nil, provider.Errorf("E_PROVIDER_LOAD", "%s: provider %s: %v", r.At, src, err)
 			}
-			opened[pdir] = p
+			opened[src] = p
 		}
 		if err := proj.Providers.Register(p, pdir); err != nil {
 			return nil, fmt.Errorf("%s: %w", r.At, err)
 		}
-		proj.names[r.file+"\x00"+r.Path] = p.Schema().Name
+		proj.names[r.At] = p.Schema().Name
 	}
 	if proj.Schema, err = json.Marshal(proj.Providers.Schemas()); err != nil {
 		return nil, err
 	}
 	proj.Digest = digest(proj.Providers)
 	return proj, nil
+}
+
+// stageSource parses every source a call may name, so a mistake in one
+// stage's source shows in every stage, and returns the one it names in
+// stage.
+func stageSource(file string, r rewrite.ProviderRef, stage string) (provider.Source, error) {
+	for _, v := range r.Source.Values() {
+		if _, err := provider.ParseSource(v, file); err != nil {
+			return provider.Source{}, fmt.Errorf("%s: %w", r.At, err)
+		}
+	}
+	return provider.ParseSource(r.Source.In(stage), file)
 }
 
 // SchemaFile marks a provider folder.

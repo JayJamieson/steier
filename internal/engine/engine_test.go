@@ -163,3 +163,47 @@ steier.provider("./p").dns.Record("top", { name: "t", value: "1" })
 		t.Errorf("a missing provider folder = %v", err)
 	}
 }
+
+func TestStageSources(t *testing.T) {
+	leakcheck.Check(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	rw, err := rewrite.New(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rw.Close()
+	var opened []string
+	e := &Engine{Rewriter: rw, Open: func(d string) (provider.Provider, error) {
+		opened = append(opened, d)
+		return fakeprovider.New(), nil
+	}}
+	write := func(src string) { _ = os.WriteFile(filepath.Join(dir, "steier.js"), []byte(src), 0o644) }
+
+	write(`const src = steier.stage === "prod" ? "./p-prod" : "./p-dev"
+steier.provider(src).dns.Record("r", { name: "r", value: "1" })
+`)
+	for _, stage := range []string{"prod", "dev"} {
+		opened = nil
+		proj, err := e.Load(ctx, dir, stage)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(opened) != 1 || opened[0] != filepath.Join(dir, "p-"+stage) {
+			t.Errorf("%s opened %v", stage, opened)
+		}
+		if p := e.Plan(ctx, proj, nil, NewLookups(), nil).Pass; !p.Complete() || len(p.Decls) != 1 {
+			t.Errorf("%s: pass = %+v", stage, p)
+		}
+	}
+
+	// A source another stage names is checked in this one too.
+	write(`steier.provider(steier.stage === "prod" ? "aws" : "./p-dev")`)
+	if _, err := e.Load(ctx, dir, "dev"); provider.Code(err) != "E_PROVIDER_SOURCE" || !strings.Contains(err.Error(), "steier.js:1:1") {
+		t.Errorf("a bad source in another stage = %v", err)
+	}
+	write(`steier.provider("github.com/acme/infra/p@v1")`)
+	if _, err := e.Load(ctx, dir, "dev"); provider.Code(err) != "E_PROVIDER_UNLOCKED" {
+		t.Errorf("a remote source with no pin = %v", err)
+	}
+}

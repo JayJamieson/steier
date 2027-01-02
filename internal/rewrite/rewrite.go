@@ -14,10 +14,13 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/JayJamieson/ajar/sandbox"
 	"github.com/JayJamieson/ajar/source"
+
+	"github.com/JayJamieson/steier/internal/provider"
 )
 
 //go:embed js/acorn.mjs js/rewrite.js
@@ -41,11 +44,63 @@ func New(ctx context.Context) (*Rewriter, error) {
 	return &Rewriter{sb}, nil
 }
 
-// ProviderRef is a steier.provider call: the literal path it names and
-// where it is.
+// ProviderRef is a steier.provider call: where it is and the source it
+// names.
 type ProviderRef struct {
-	Path string `json:"path"`
-	At   string `json:"at"`
+	At     string     `json:"at"`
+	Source SourceExpr `json:"source"`
+}
+
+// SourceExpr is a provider source as a call writes it: a literal Value, or
+// a conditional on the stage between two sources.
+type SourceExpr struct {
+	Value string      `json:"value,omitempty"`
+	If    *StageTest  `json:"if,omitempty"`
+	Then  *SourceExpr `json:"then,omitempty"`
+	Else  *SourceExpr `json:"else,omitempty"`
+}
+
+// StageTest is a condition on steier.stage alone: Op "is" compares it with
+// Stage, and "not", "and" and "or" combine Args.
+type StageTest struct {
+	Op    string      `json:"op"`
+	Stage string      `json:"stage,omitempty"`
+	Args  []StageTest `json:"args,omitempty"`
+}
+
+// Holds reports whether the test holds in stage.
+func (t StageTest) Holds(stage string) bool {
+	switch t.Op {
+	case "is":
+		return stage == t.Stage
+	case "not":
+		return !t.Args[0].Holds(stage)
+	case "and":
+		return t.Args[0].Holds(stage) && t.Args[1].Holds(stage)
+	case "or":
+		return t.Args[0].Holds(stage) || t.Args[1].Holds(stage)
+	}
+	return false
+}
+
+// In returns the source the call names in stage.
+func (e SourceExpr) In(stage string) string {
+	if e.If == nil {
+		return e.Value
+	}
+	if e.If.Holds(stage) {
+		return e.Then.In(stage)
+	}
+	return e.Else.In(stage)
+}
+
+// Values returns every source the call may name, in any stage, in the
+// order written.
+func (e SourceExpr) Values() []string {
+	if e.If == nil {
+		return []string{e.Value}
+	}
+	return append(e.Then.Values(), e.Else.Values()...)
 }
 
 // Result is one rewritten file.
@@ -56,8 +111,9 @@ type Result struct {
 }
 
 // Rewrite instruments one file. file is the project-relative name used in
-// locations. A steier.provider call becomes __d.provider(file, path,
-// config), and its path is listed in Providers.
+// locations. A steier.provider call becomes __d.provider(at, config), and
+// its source is listed in Providers. A source the loader cannot read is
+// E_PROVIDER_SOURCE.
 func (r *Rewriter) Rewrite(ctx context.Context, src, file string) (Result, error) {
 	a, _ := json.Marshal(src)
 	b, _ := json.Marshal(file)
@@ -65,6 +121,9 @@ func (r *Rewriter) Rewrite(ctx context.Context, src, file string) (Result, error
 	if err != nil {
 		var se *sandbox.ScriptError
 		if errors.As(err, &se) {
+			if strings.HasPrefix(se.Name, "E_") {
+				return Result{}, provider.Errorf(se.Name, "%s", se.Message)
+			}
 			return Result{}, fmt.Errorf("rewrite %s: %s", file, se.Message)
 		}
 		return Result{}, fmt.Errorf("rewrite %s: %w", file, err)
