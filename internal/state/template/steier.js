@@ -2,7 +2,8 @@
 
 // steier.js says what should exist, and steier apply makes it so. This one
 // declares nothing yet. Name a provider by its folder, relative to this file,
-// then declare resources with it:
+// or by a GitHub folder pinned with steier lock, then declare resources with
+// it:
 //
 //   const slicer = steier.provider("./providers/slicer", {
 //     url: "/path/to/slicer.sock",

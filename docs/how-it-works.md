@@ -14,8 +14,8 @@
  │ if (x)  → __d.test  │               │                                   │
  │ a === b → __d.op    │               │                                   │
  │ `${x}`  → __d.tpl   │               │                                   │
- │ steier.provider(p)  │── literal ────┤ folders opened once               │
- │   → __d.provider    │   paths       │                                   │
+ │ steier.provider(s)  │── sources ────┤ folders opened once               │
+ │   → __d.provider    │   for stage   │                                   │
  └─────────┬───────────┘               │                                   │
            │ rewritten files, in memory│                                   │
            ▼                           ▼                                   │
@@ -38,7 +38,7 @@
  └────────────────────────────────────────────────┘
 ```
 
-The engine talks to providers through one Go interface, `internal/provider.Provider`. Its only production implementation is `internal/jsdriver`, which runs a provider folder. Tests use a small Go implementation, `internal/fakeprovider`, through the same interface.
+A source is a folder of the project, or a remote one that `steier lock` pinned (see "Providers from elsewhere"). The engine talks to providers through one Go interface, `internal/provider.Provider`. Its only production implementation is `internal/jsdriver`, which runs a provider folder. Tests use a small Go implementation, `internal/fakeprovider`, through the same interface.
 
 ## One pass of the program
 
@@ -101,7 +101,7 @@ Each Apply and Delete a change makes runs within its resource's limits:
 ## Keeping apply honest
 
 ```text
- plan --out p.json    fingerprint = sha256(rewritten source + provider schemas + provider folder digest + stage + state
+ plan --out p.json    fingerprint = sha256(rewritten source + provider schemas + each provider's source, pin and folder digest + stage + state
                                      + pins: sha256 of each other stack's output the plan used)
                       branches    = one set of (key → action) per preview path
  apply --plan p.json  a pinned output reads differently now      → E_PLAN_STALE naming it, exit 1
@@ -115,6 +115,23 @@ Each Apply and Delete a change makes runs within its resource's limits:
 A plan's reads and imports are not in the fingerprint: apply runs them again. When an import finds the thing changed since the plan, the adoption may need an update or a replace the plan did not show, and the branch check stops the run before it.
 
 At a terminal, `apply` without `--plan` shows the plan, asks, and then holds the run to what it showed in the same way.
+
+## Providers from elsewhere
+
+```text
+ steier lock      every source of every steier.provider call, in every stage, read without running the program
+                  github.com/o/r/p@ref → GET /repos/o/r/commits/<ref> → commit
+                                         GET /repos/o/r/tarball/<commit> → the folder p
+                  https://h/x.tgz      → GET → the folder, or the one folder wrapping it
+                  unpack (no absolute path, no .., no link out, size limits) → digest → cache/providers/<digest>/
+                  steier.lock          source → { name, commit, sha256 }. A pinned source keeps its pin
+ lock --update    resolves every remote source again: a branch moves to its current commit
+ plan, apply ...  source → its pin (none: E_PROVIDER_UNLOCKED) → the cached folder, if it has the pinned digest,
+                  or a fetch of the pinned commit or URL, which must have it. Otherwise E_LOCK_MISMATCH
+ state            providers: name → { dir } or { source, commit, sha256 }: destroy fetches a dropped one by it
+```
+
+Only `steier lock` resolves a ref. Other commands may fetch, but only what a pin names, and the digest decides whether it is what was pinned, so a fresh checkout or a CI runner needs no extra step. The cache is `$STEIER_CACHE_DIR` or `steier` in the user's cache directory, and is keyed by digest, so projects and worktrees share one copy of a provider. A folder of the project has no pin. It is versioned with the program, and the fingerprint of a saved plan covers its files.
 
 ## Generations: a recreated thing reaches what depends on it
 

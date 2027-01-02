@@ -8,18 +8,25 @@ providers/notes/
   driver.js     an ES module that does the work
 ```
 
-A program loads it by path:
+A program loads it by its source, here a folder of the project:
 
 ```js
 const notes = steier.provider("./providers/notes", { url: "https://notes.example", token: steier.secret("notes_token") })
 notes.note.Note("welcome", { title: "Welcome", body: "hello" })
 ```
 
-The path is a string literal relative to the file that calls `steier.provider`, and starts with `./` or `../`. steier reads every such literal before it runs the program, opens each folder once, and names the provider by the `name` in its `schema.json`. steier does not fetch providers from URLs and keeps no lock file: a provider is whatever is in the folder. A saved plan records a digest of every file in the folder, so `apply --plan` refuses the plan if a provider changed since (`E_PLAN_STALE`).
+The path is relative to the file that calls `steier.provider`, and starts with `./` or `../`. steier reads every source before it runs the program, opens each folder once, and names the provider by the `name` in its `schema.json`. A folder of the project is whatever is in it, with no pin. A saved plan records a digest of every file in the folder, so `apply --plan` refuses the plan if a provider changed since (`E_PLAN_STALE`).
 
-The state records each provider's folder, so `destroy` and `refresh` still reach a provider the program no longer names. Keep the folder until its resources are gone.
+A provider can also come from a folder of a GitHub repository at a ref, or from an https archive. `steier lock` pins each such source in `steier.lock`, and `docs/reference.md` lists the forms. The state records where each provider came from, with its pin, so `destroy` and `refresh` still reach a provider the program no longer names. Keep a local folder until its resources are gone. A remote one is fetched again by the pin the state recorded.
 
 `docs/example-provider/notes` is a complete provider for a small notes API, and `TestExampleProvider` in `cmd/steier/e2e_test.go` applies it against a test server. `providers/slicer` is a larger one.
+
+## Publishing a provider
+
+- In a repository, a provider is any folder with `schema.json`: `github.com/acme/infra/providers/notes@v1` is `providers/notes` at the tag `v1`. Tag releases, so programs pin a tag and move to the next with `steier lock --update`.
+- As an archive, pack the folder as a gzipped tar, with `schema.json` at its root or in the one folder at its root: `tar czf notes-1.0.tgz notes`. Serve it over https, and do not change what a URL serves: a pinned URL that serves other files fails with `E_LOCK_MISMATCH`.
+- A fetched folder holds files, folders and symlinks that stay inside it. steier refuses an archive with an absolute path, a `..` part, a symlink out of the folder, a hard link or a device, a download over 100 MiB, or a provider folder over 64 MiB.
+- The pin's digest covers each file's path and bytes and each symlink's target. A folder of the project and the same files fetched have one digest, which `steier schema` shows.
 
 ## schema.json
 
@@ -177,6 +184,6 @@ Paths are relative to the project directory and must stay inside it. Other failu
 
 ## Checking a provider
 
-- `steier schema` lists the providers the program names, with their folders, types and reads. `steier schema notes.note.Note` prints one type. The list comes from reading the `steier.provider` literals, without running the program.
+- `steier schema` lists the providers the program names, with their sources, pins, types and reads. `steier schema notes.note.Note` prints one type. The list comes from reading the `steier.provider` sources, without running the program.
 - With `STEIER_JOURNAL_DIR` set, each driver call writes an ajar journal of everything that crossed into and out of its sandbox. Search it for a secret's value to check that the driver never sees one.
 - To test a provider, start a fake of its API with Go's `httptest` and apply a program against it, as `TestExampleProvider` does.
