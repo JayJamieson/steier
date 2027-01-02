@@ -368,7 +368,7 @@ Stores a secret's value for the stage in `.steier/stages/<stage>/secrets.json`, 
 stored secret slicer_token for stage dev. STEIER_SECRET_SLICER_TOKEN overrides it.
 ```
 
-A name is letters, digits, `_`, `.` and `-`, up to 128 characters. An empty value fails. `--json` prints `{ "set": "<name>", "stage": "<stage>" }`. See [Stages and secrets](stages-and-secrets.md).
+A name is letters, digits, `_`, `.` and `-`, up to 128 characters, and starts with a letter, a digit or `_`. An empty value fails. `--json` prints `{ "set": "<name>", "stage": "<stage>" }`. See [Stages and secrets](stages-and-secrets.md).
 
 ## abort
 
