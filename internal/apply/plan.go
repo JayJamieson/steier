@@ -90,6 +90,9 @@ func NewView(pl *engine.Plan, st *state.State) *View {
 	}
 	if p.Stop == nil {
 		leave, err := leaving(rows, declared)
+		if err == nil {
+			err = dropsUsed(st.StackConsumers(), p.Outputs)
+		}
 		if err != nil {
 			v.Stop = &engine.Stop{Kind: engine.StopError, Code: provider.Code(err), Message: err.Error()}
 			return v
@@ -244,15 +247,6 @@ func outputDigest(outputs json.RawMessage, name string) string {
 	_ = json.Compact(&c, v)
 	sum := sha256.Sum256(c.Bytes())
 	return "sha256:" + hex.EncodeToString(sum[:])
-}
-
-// splitStack splits a stack's key into its path and stage.
-func splitStack(key string) (path, stage string) {
-	i := strings.LastIndex(key, "@")
-	if i < 0 {
-		return key, ""
-	}
-	return key[:i], key[i+1:]
 }
 
 // Saved is what plan --out writes and apply --plan holds the run to. Each

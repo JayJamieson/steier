@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -29,6 +30,9 @@ type Runner struct {
 	// Providers resolves each row's provider by name: the program's, and
 	// those the state recorded for rows the program no longer declares.
 	Providers *provider.Registry
+	// Stacks, when set, records this stage in the stacks its program
+	// reads. Without it, a run reads other stacks and records nothing.
+	Stacks Consumers
 	// Lock, when set, is the stage lock the run holds. The runner stops
 	// dispatching once steier abort asks it to, or once it loses the lock.
 	Lock *state.Lock
@@ -143,7 +147,7 @@ func (r *Runner) repin(ctx context.Context, approved Pins, lk *engine.Lookups) (
 	now := Pins{}
 	var moved []string
 	for key, names := range approved {
-		path, stage := splitStack(key)
+		path, stage := state.SplitKey(key)
 		res := r.Engine.ReadStack(ctx, path, stage)
 		lk.Stacks[key] = res
 		now[key] = map[string]string{}
@@ -204,6 +208,10 @@ func (r *Runner) Apply(ctx context.Context, proj *engine.Project, approved *Save
 		res.Next = r.Plan(ctx, proj)
 		return end(Incomplete, "", "%s was not in the approved plan", miss)
 	}
+	// used is every output of another stack a pass of this run used, and
+	// claimed what the run last recorded from it.
+	var used []engine.Use
+	var claimed []state.StackRead
 	for round := 1; round <= MaxRounds; round++ {
 		res.Rounds = round
 		if why := r.halted(ctx, true); why != nil {
@@ -218,6 +226,7 @@ func (r *Runner) Apply(ctx context.Context, proj *engine.Project, approved *Save
 		if p.Stop != nil && p.Stop.Kind == engine.StopError {
 			return end(Failed, p.Stop.Code, "%s at %s: %s", p.Stop.Code, p.Stop.At, p.Stop.Message)
 		}
+		used = append(used, p.Uses...)
 		rows := r.State.Snapshot()
 		markStale(p.Decls, rows)
 		byKey := map[string]engine.Decl{}
@@ -237,6 +246,9 @@ func (r *Runner) Apply(ctx context.Context, proj *engine.Project, approved *Save
 		if p.Stop == nil {
 			var err error
 			if leave, err = leaving(rows, declared); err != nil {
+				return end(Failed, provider.Code(err), "%s", err.Error())
+			}
+			if err := dropsUsed(r.State.StackConsumers(), p.Outputs); err != nil {
 				return end(Failed, provider.Code(err), "%s", err.Error())
 			}
 		}
@@ -311,9 +323,10 @@ func (r *Runner) Apply(ctx context.Context, proj *engine.Project, approved *Save
 			}
 			_ = json.Unmarshal(p.Outputs, &out)
 			res.Outputs = out.Outputs
-			// Other stacks read the outputs from the state.
-			if err := r.State.SetStack(ctx, out.Outputs, r.State.StackReads()); err != nil {
-				return end(Failed, "", "%s", err.Error())
+			// Other stacks read the outputs from the state, and each stack
+			// this one read records what it uses.
+			if err := r.settle(ctx, out.Outputs, readsOf(p.Uses, lk)); err != nil {
+				return end(Failed, provider.Code(err), "%s", err.Error())
 			}
 			return end(Converged, "", "")
 		}
@@ -333,6 +346,14 @@ func (r *Runner) Apply(ctx context.Context, proj *engine.Project, approved *Save
 			for k, a := range next {
 				applied[k] = a
 			}
+		}
+		// A stack this one reads learns of it before anything it read is
+		// applied.
+		if reads := readsOf(used, lk); !slices.EqualFunc(reads, claimed, sameRead) {
+			if err := r.claim(ctx, reads); err != nil {
+				return end(Failed, provider.Code(err), "%s", err.Error())
+			}
+			claimed = reads
 		}
 		r.emit(Event{Kind: EventRound, Round: round, Ready: len(ready), Waiting: len(waiting)})
 		type outcome struct {
@@ -619,14 +640,19 @@ func (r *Runner) leave(ctx context.Context, changes []Change, rows map[string]*s
 }
 
 // DestroyPlan is what a destroy would do to each row, dependents first:
-// delete it, or forget it when retained. It fails with E_PROTECTED when any
-// row is protected.
+// delete it, or forget it when retained. It fails with E_HAS_CONSUMERS
+// while another stack reads this one, and with E_PROTECTED when any row is
+// protected.
 func (r *Runner) DestroyPlan() ([]Change, error) {
+	if err := destroyBlocked(r.State.StackConsumers()); err != nil {
+		return nil, err
+	}
 	return leaving(r.State.Snapshot(), nil)
 }
 
 // Destroy deletes every row, dependents first, and forgets retained ones.
-// A protected row stops it before anything is deleted.
+// A protected row, or another stack reading this one, stops it before
+// anything is deleted.
 func (r *Runner) Destroy(ctx context.Context) Result {
 	start := time.Now()
 	res := Result{Status: Converged}
@@ -643,9 +669,10 @@ func (r *Runner) Destroy(ctx context.Context) Result {
 	if err == nil {
 		stopped, err = r.leave(ctx, changes, r.State.Snapshot())
 	}
-	// A destroyed stage has nothing deployed for another stack to read.
+	// A destroyed stage has nothing deployed for another stack to read,
+	// and reads none.
 	if err == nil && stopped == "" {
-		err = r.State.ClearStack(ctx)
+		err = r.releaseAll(ctx)
 	}
 	switch {
 	case err != nil:
