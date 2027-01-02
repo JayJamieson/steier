@@ -209,9 +209,9 @@ The `plan` object has these fields:
 | `pins` | The outputs of other stacks that the plan used, by stack, with a hash of each value. |
 | `error` | The message, when the program could not run at all. |
 
-`saved` is the `--out` path, or `""`. `diagnostics` lists every rule the plan broke, previews included, each `{ code, at, message, fix }`.
+`saved` is the `--out` path, or `""` without `--out`. A plan that fails writes no file, but `saved` still holds the path. `diagnostics` lists every rule the plan broke, previews included, each `{ code, at, message, fix }`.
 
-Exit code 0 means the plan ran, including a plan that stops at a cut. Exit code 1 means the program failed or broke a rule.
+Exit code 0 means the plan ran, including a plan that stops at a cut. Exit code 1 means the program failed or broke a rule. A rule broken only in a preview leaves the exit code at 0, and `--out` saves the plan. `diagnostics` still lists the rule.
 
 ## apply
 
