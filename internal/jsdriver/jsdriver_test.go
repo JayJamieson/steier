@@ -3,14 +3,19 @@
 package jsdriver
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -59,6 +64,14 @@ export async function read({ config, args }) {
       download: await request({ url: config.url + "/file", headers: auth(config), response: { file: "linkdir/got.txt" } }).then(() => "written", code),
     };
   }
+  if (args.what === "tar") {
+    const send = (body) => request({ method: "POST", url: config.url + "/tar", headers: auth(config), body, response: "text" }).then((r) => r.headers["content-type"] ?? r.body);
+    return {
+      tar: (await request({ method: "POST", url: config.url + "/tar", headers: auth(config), body: { tar: "site" }, response: "text" })).body,
+      gzip: (await request({ method: "POST", url: config.url + "/tar", headers: auth(config), body: { tar: "./site", gzip: true }, response: "text" })).body,
+      escape: await send({ tar: "../outside" }).catch((e) => e.code ?? String(e)),
+    };
+  }
   if (args.what === "named") return await fs.list("named");
   if (args.what === "down") return await request({ url: "http://127.0.0.1:1/" });
   return (await request({ url: config.url + "/text", headers: auth(config), body: { $join: ["k=", config.token] } })).body;
@@ -93,6 +106,26 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		io.WriteString(w, "file body\n")
+	case "/tar":
+		// The entries of a tar body, gzipped or not, one per line.
+		var rd io.Reader = bytes.NewReader(body)
+		if r.Header.Get("Content-Type") == "application/gzip" {
+			gz, err := gzip.NewReader(rd)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			rd = gz
+		}
+		tr := tar.NewReader(rd)
+		for {
+			h, err := tr.Next()
+			if err != nil {
+				break
+			}
+			b, _ := io.ReadAll(tr)
+			fmt.Fprintf(w, "%s %o %q\n", h.Name, h.Mode, b)
+		}
 	case "/text":
 		io.WriteString(w, "you sent "+string(body))
 	default:
@@ -188,6 +221,13 @@ func TestFolderProviderOverHTTP(t *testing.T) {
 	wantFolder := `{"hash":"` + hash + `","files":[{"path":"css/a.css","size":3},{"path":"index.html","size":9}],"file":"E_FS"}`
 	if v, err := read("folder"); err != nil || v != wantFolder {
 		t.Errorf("folder = %s, %v\nwant     %s", v, err, wantFolder)
+	}
+	// A folder sent as a tar stream holds the files fs.list names, with
+	// their folders, and nothing of their times or owners.
+	_ = os.Chmod(filepath.Join(project, "site", "index.html"), 0o755)
+	wantTar := "css/ 755 \"\"\ncss/a.css 644 \"p{}\"\nindex.html 755 \"<p>hi</p>\"\n"
+	if v, err := read("tar"); err != nil || v != `{"tar":`+strconv.Quote(wantTar)+`,"gzip":`+strconv.Quote(wantTar)+`,"escape":"E_HTTP"}` {
+		t.Errorf("tar = %s, %v", v, err)
 	}
 	// A symlink cannot lead steier:fs or steier:http out of the project.
 	outside := t.TempDir()

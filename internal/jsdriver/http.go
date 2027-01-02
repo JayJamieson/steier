@@ -153,8 +153,9 @@ func doRequest(ctx context.Context, env provider.Env, r httpRequest) (httpRespon
 }
 
 // requestBody decodes the body forms: a string or secret handle is text, a
-// lone {file} or {base64} is bytes, and anything else is JSON whose string
-// leaves may be secret handles.
+// lone {file} or {base64} is bytes, {tar} (with gzip) is a project folder
+// as a tar stream, and anything else is JSON whose string leaves may be
+// secret handles.
 func requestBody(env provider.Env, raw json.RawMessage) (io.Reader, string, func(), error) {
 	none := func() {}
 	if len(raw) == 0 || string(raw) == "null" {
@@ -165,6 +166,15 @@ func requestBody(env provider.Env, raw json.RawMessage) (io.Reader, string, func
 	var v any
 	if err := dec.Decode(&v); err != nil {
 		return nil, "", none, err
+	}
+	if m, ok := v.(map[string]any); ok {
+		if p, ok := m["tar"].(string); ok && (len(m) == 1 || len(m) == 2 && m["gzip"] != nil) {
+			zip, ok := m["gzip"].(bool)
+			if !ok && m["gzip"] != nil {
+				return nil, "", none, fmt.Errorf("body.gzip must be true or false")
+			}
+			return tarBody(env, p, zip)
+		}
 	}
 	if m, ok := v.(map[string]any); ok && len(m) == 1 {
 		if p, ok := m["file"].(string); ok {
