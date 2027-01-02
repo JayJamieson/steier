@@ -244,3 +244,37 @@
 == 48-adopt-taken
    expect: E_ADOPT at line 3: assets already has bucket-7. Two rows for one thing would delete it twice, so renamedFrom is the way to a new key. 
       E_ADOPT at steier.js:3: fake.s3.Bucket:media adopts bucket-7, which fake.s3.Bucket:assets already has. To give it a new key, use renamedFrom: "fake.s3.Bucket:assets"
+== 49-outputs
+   expect: core's outputs are plain known data, so the record is complete with its value, with no cut. A branch on one decides at plan. prod of this project, read with ".", is another stack. Each name used is listed once, and zone, never touched, is not. 
+      create  fake.dns.Record:api props={"name":"example.com","value":"10.0.0.1"}  (steier.js:5)
+      create  fake.dns.Record:www props={"name":"www.example.com","value":"10.1.0.1"}  (steier.js:6)
+      uses ../core@dev domain, ../core@dev ips, .@prod ip
+      complete, outputs={"outputs":{"domain":"example.com"},"deps":[]}
+== 50-outputs-missing
+   expect: E_OUTPUT_MISSING at line 4, where the name core lacks is read. The message lists the names it has. 
+      uses ../core@dev domain
+      E_OUTPUT_MISSING at steier.js:4: ../core@dev has no output address. It has domain, ip
+== 51-outputs-gone
+   expect: E_STACK_GONE at line 3: nothing is deployed in ../core's prod. 
+      E_STACK_GONE at steier.js:3: ../core@prod has nothing deployed
+== 52-outputs-no-stage
+   expect: E_OPTION at line 3: the stage is always written, and the message gives both forms. 
+      E_OPTION at steier.js:3: steier.outputs("../core") needs its stage: { stage: steier.stage } for the stage being planned, or a stage's name, such as { stage: "prod" }
+== 53-outputs-form
+   expect: E_OPTION at line 3: steier.outputs takes only stage. 
+      E_OPTION at steier.js:3: steier.outputs has no option project. It takes only stage
+== 54-outputs-path
+   expect: E_OPTION at line 3: the path starts with ./ or ../, or is ".". 
+      E_OPTION at steier.js:3: the path of steier.outputs is another project's directory from this one's, starting with ./ or ../, or "." for this project, such as steier.outputs("../core", { stage: steier.stage })
+== 55-outputs-pending-stage
+   expect: E_OPTION at line 4: a stage known only after apply is not a stage's name. 
+      create  fake.s3.Bucket:assets props={"name":"assets"}  (steier.js:3)
+      E_OPTION at steier.js:4: the stage of steier.outputs("../core") is a stage's name known before apply, such as steier.stage or "prod"
+== 56-outputs-secret
+   expect: E_SECRET_OUTPUT at line 5, where the secret output is read. domain, read before it, is fine. 
+      create  fake.dns.Record:api props={"name":"example.com","value":"x"}  (steier.js:4)
+      uses ../core@dev domain
+      E_SECRET_OUTPUT at steier.js:5: output dbUrl of ../core@dev holds a secret handle, and steier does not pass secrets between stacks. Set the secret in this stack too, and use steier.secret
+== 57-outputs-read-only
+   expect: E_PROGRAM at line 4: another stack's outputs are read-only. 
+      E_PROGRAM at steier.js:4: the outputs of ../core@dev are read-only

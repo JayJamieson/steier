@@ -62,6 +62,16 @@ func TestScenarios(t *testing.T) {
 				return f, nil
 			}
 		}
+		// stacks.json holds other stacks' outputs by "<path>@<stage>", for
+		// steier.outputs to read.
+		e.Stacks = nil
+		if b, err := os.ReadFile(filepath.Join(d, "stacks.json")); err == nil {
+			var stacks fileStacks
+			if err := json.Unmarshal(b, &stacks); err != nil {
+				t.Fatalf("%s: %v", d, err)
+			}
+			e.Stacks = stacks
+		}
 		proj, err := e.Load(ctx, d, "dev")
 		if err != nil {
 			fmt.Fprintf(&b, "== %s\n   LOAD ERROR %v\n", filepath.Base(d), err)
@@ -84,6 +94,22 @@ func TestScenarios(t *testing.T) {
 	if got := b.String(); got != string(want) {
 		t.Errorf("scenario plans differ from %s. Got:\n%s", golden, got)
 	}
+}
+
+// fileStacks serves steier.outputs from a scenario's stacks.json: each
+// stack's project and outputs, by "<path>@<stage>". A stack it lacks is
+// E_STACK_GONE.
+type fileStacks map[string]struct {
+	Project string          `json:"project"`
+	Outputs json.RawMessage `json:"outputs"`
+}
+
+func (f fileStacks) Outputs(ctx context.Context, path, stage string) (string, json.RawMessage, error) {
+	s, ok := f[path+"@"+stage]
+	if !ok {
+		return "", nil, provider.Errorf("E_STACK_GONE", "%s@%s has nothing deployed", path, stage)
+	}
+	return s.Project, s.Outputs, nil
 }
 
 func expectLine(t *testing.T, dir string) string {
@@ -129,6 +155,13 @@ func writePlan(b *strings.Builder, pl *Plan, indent string) {
 			deps += " options=" + string(o)
 		}
 		fmt.Fprintf(b, "%s      %-7s %s%s props=%s  (%s)\n", indent, d.Action, d.Key, deps, d.Props, d.At)
+	}
+	if len(p.Uses) > 0 {
+		var uses []string
+		for _, u := range p.Uses {
+			uses = append(uses, u.Stack+" "+u.Output)
+		}
+		fmt.Fprintf(b, "%s      uses %s\n", indent, strings.Join(uses, ", "))
 	}
 	switch {
 	case p.Err != nil:

@@ -1,0 +1,1 @@
+{ "../core@dev": { "project": "core", "outputs": { "domain": "example.com", "dbUrl": { "$join": ["postgres://app:", { "$secret": "secret:db" }, "@db/app"] } } } }
