@@ -11,7 +11,7 @@ steier <command> [arguments] [flags]
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `--dir <project>` | `.` | The project directory, the one that holds `steier.json`. |
-| `--json` | off | Print one JSON document to stdout and nothing else there. Errors are JSON too. A command never asks a question with `--json`. |
+| `--json` | off | Print one JSON document to stdout and nothing else there. Errors are JSON too, except an unknown command or flag. `apply` and `destroy` never ask before they change anything with `--json`, but `secret set` still prompts for the value at a terminal. |
 
 Commands that use a stage also take this flag:
 
@@ -69,7 +69,7 @@ With `--json`, the same error goes to stdout:
 }
 ```
 
-`code` is left out when the error has none. A usage error, and an error of `schema` or `abort` that names what is missing, prints only `{ "error": "..." }`.
+`code` is left out when the error has none. A usage error that a command reports, such as `steier stage` with no subcommand, and an error of `schema` or `abort` that names what is missing, print only `{ "error": "..." }`. An unknown command and an unknown flag print plain text to stderr and nothing to stdout, even with `--json`.
 
 A plan that breaks a rule, and a change that fails during `apply` or `destroy`, are part of the command's normal output instead. They print to stdout, or go in `diagnostics` with `--json`. Each diagnostic is `{ code, at, key, message, fix, blocked }`, and `at` and `key` are left out when empty. [The reference](reference.md#errors) lists every code.
 
