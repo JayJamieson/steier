@@ -48,7 +48,7 @@ Choose the flags with the plan in mind:
 - Mark a config key or prop `required` if the provider cannot work without it. The notes example leaves this out.
 - Mark a secret config key or prop `secret`, or `secretOk` if it may also be plain text. Any other field refuses a secret handle.
 - Mark a prop `replace` if the platform cannot change it in place.
-- Mark an output `echo` when it always equals a prop, and `stable` when an update never changes it. The plan then knows the output before apply, so what depends on it plans in one pass.
+- Mark an output `echo` when it always equals a prop, so the plan knows it before a create. Mark one `stable` when an update never changes it, so it stays known through an update. What depends on such an output then plans without waiting for apply.
 - Give a list output `of` and an object output `fields`, so a program can index them before they exist.
 - Mark a type `stateful` if deleting its thing loses data, and list the error codes worth a retry in `transient`.
 
