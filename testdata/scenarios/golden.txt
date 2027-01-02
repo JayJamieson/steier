@@ -473,3 +473,23 @@
       create  fake.s3.Bucket:assets props={"name":"assets"}  (steier.js:3)
       E_MISSING_PROP at steier.js:4: fake.dns.Record needs the prop value
         fix: add value
+== 78-prop-type
+   expect: E_PROP_TYPE at line 3: versioning takes true or false, not a string. 
+      E_PROP_TYPE at steier.js:3: fake.s3.Bucket.versioning takes true or false, and it is given a string
+        fix: pass true or false
+== 79-prop-type-template
+   expect: E_PROP_TYPE at line 5. A template around a pending number is still a string, so it cannot be size. 
+      create  fake.s3.Bucket:assets props={"name":"assets"}  (steier.js:3)
+      E_PROP_TYPE at steier.js:5: fake.lambda.Function.size takes a number, and it is given a string
+        fix: pass a number. A template or a + with text makes a string, also around a value known after apply
+== 80-prop-type-output
+   expect: E_PROP_TYPE at line 4. The schema says arn is a string, so it is known not to fit size before apply. 
+      create  fake.s3.Bucket:assets props={"name":"assets"}  (steier.js:3)
+      E_PROP_TYPE at steier.js:4: fake.lambda.Function.size takes a number, and it is given fake.s3.Bucket:assets.arn, a string known after apply
+        fix: pass a number
+== 81-prop-type-pending-fits
+   expect: a complete plan. Outputs known after apply fit props of their schema's type, an object output fits a map, and a secret handle fits a string. 
+      create  fake.s3.Bucket:assets props={"name":"assets","tags":["a"],"versioning":true}  (steier.js:3)
+      create  fake.lambda.Function:fn deps=fake.s3.Bucket:assets props={"code":{"$pending":"fake.s3.Bucket:assets.endpoint.host"},"size":{"$pending":"fake.s3.Bucket:assets.endpoint.port"},"env":{"$pending":"fake.s3.Bucket:assets.endpoint"},"bucket":{"$pending":"fake.s3.Bucket:assets.tags[0]"},"dbUrl":{"$secret":"secret:db"}}  (steier.js:4)
+      create  fake.s3.Bucket:copy deps=fake.s3.Bucket:assets props={"name":"copy","tags":{"$pending":"fake.s3.Bucket:assets.tags"}}  (steier.js:5)
+      complete, outputs={"outputs":{},"deps":[]}

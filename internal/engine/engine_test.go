@@ -78,6 +78,13 @@ func TestRuleBreaksStopThePass(t *testing.T) {
 		`const f = steier.provider("./fake"); const a = f.s3.Bucket("a", {}); f.s3.Bucket("b", {}, { dependsOn: [a], x: undefined })`: "E_OPTION",
 		`steier.provider("./fake").dns.Record("r", { name: "r", value: undefined })`:                                                  "E_MISSING_PROP",
 		`steier.provider("./fake").s3.Bucket("b", { name: undefined })`:                                                               "",
+		`steier.provider("./fake").s3.Bucket("b", { name: null })`:                                                                    "E_PROP_TYPE",
+		`steier.provider("./fake").s3.Bucket("b", { name: 1 })`:                                                                       "E_PROP_TYPE",
+		`steier.provider("./fake").s3.Bucket("b", { tags: {} })`:                                                                      "E_PROP_TYPE",
+		`steier.provider("./fake").lambda.Function("f", { env: [] })`:                                                                 "E_PROP_TYPE",
+		`steier.provider("./fake").lambda.Function("f", { size: ` + "`${1}`" + ` })`:                                                  "E_PROP_TYPE",
+		`const f = steier.provider("./fake"); const a = f.s3.Bucket("a", { name: "x" }); f.lambda.Function("f", { size: a.name })`:    "E_PROP_TYPE",
+		`const f = steier.provider("./fake"); const a = f.s3.Bucket("a", {}); f.s3.Bucket("b", { name: a.port > 1 })`:                 "E_PROP_TYPE",
 	} {
 		pl := planDir(t, map[string]string{"steier.js": src}, "dev")
 		if st := pl.Pass.Stop; code == "" && st != nil || code != "" && (st == nil || st.Code != code) {

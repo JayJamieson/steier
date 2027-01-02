@@ -118,6 +118,7 @@ Every error steier reports is `{ code, at, message, fix }`. `at` is the file and
 | `E_UNKNOWN_TYPE` | The provider has no such type, read or component. | call a type as instance.`<service>`.`<Type>`(...); steier schema lists them |
 | `E_UNKNOWN_PROP` | The type has no such prop, or the provider no such config key. | use one of the names the message lists |
 | `E_MISSING_PROP` | A declaration leaves out a prop the schema marks `required`, or gives it `undefined`. | add the props the message lists |
+| `E_PROP_TYPE` | A prop is given a value known at plan not to be its schema's type: a literal, text joined around a value known after apply, or an output of another type. A value known only after apply whose type the plan does not know fits any prop. | pass a value of the type the message names |
 | `E_NO_SUCH_ATTR` | The type has no such output. | read one of the outputs the message lists |
 | `E_ID_DERIVED` | A resource's or component's ID is built from a resource output. | key the resource by a literal, an index or a value known at plan |
 | `E_DUPLICATE_KEY` | Two resources share a key. | give one of them another ID, or put one in a steier.component |
