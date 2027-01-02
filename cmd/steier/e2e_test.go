@@ -16,7 +16,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/JayJamieson/steier/internal/jsdriver"
 	"github.com/JayJamieson/steier/internal/slicertest"
 	"github.com/JayJamieson/steier/internal/state"
 	"github.com/JayJamieson/steier/internal/storetest"
@@ -246,6 +248,7 @@ func TestEndToEnd(t *testing.T) {
 	}
 	e.want(1, []string{"apply", "--yes"}, "stage dev is in use by process")
 	e.want(1, []string{"destroy", "--yes"}, "in use")
+	e.want(0, []string{"status"}, fmt.Sprintf("locked by process %d on ", os.Getpid()))
 	e.want(0, []string{"abort"}, "asked the run on stage dev to stop")
 	if !lock.AbortRequested() {
 		t.Error("abort did not reach the lock holder")
@@ -457,6 +460,49 @@ notes.note.Note("welcome", { title: "Welcome", body: "hello" })
 		t.Errorf("a second apply changed the state:\n%s\nthen\n%s", doc, again)
 	}
 	e.want(0, []string{"status"}, "1 resource(s)", "notes.note.Note:welcome")
+
+	// A run in another checkout holds the stage's lease.
+	ctx := context.Background()
+	ws, err := state.Open(e.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws.LoadStore = jsdriver.LoadStore
+	dev, _ := ws.Stage("dev")
+	held, err := dev.Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := dev.Lock(ctx, held)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	h, _ := dev.Holder(ctx)
+	e.want(1, []string{"apply", "--yes"}, "stage dev is in use by "+h.String(), "whose lease runs until")
+	e.want(0, []string{"status"}, "locked by "+h.String(), "lease until", "a run holds the stage lock")
+	e.want(0, []string{"abort"}, "asked the run on stage dev to stop")
+	lock.Check(ctx)
+	if !lock.AbortRequested() {
+		t.Error("abort did not reach the lease holder")
+	}
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	e.want(1, []string{"abort"}, "nothing to abort")
+
+	// A run that crashed left its lease to expire. The next apply takes it.
+	var d map[string]any
+	doc, _ = store.Doc("/shared/dev")
+	_ = json.Unmarshal([]byte(doc), &d)
+	d["lease"] = state.Lease{Holder: "crashed", PID: 1, Host: "elsewhere", Acquired: time.Now().Add(-time.Hour), Expires: time.Now().Add(-time.Minute)}
+	b, _ := json.Marshal(d)
+	store.Set("/shared/dev", string(b))
+	e.want(0, []string{"status"}, "not locked: the lease of process 1 on elsewhere (run crashed) expired")
+	e.want(0, []string{"apply", "--yes"}, "took over the stage lock of process 1 on elsewhere", "converged")
+	if d, _ := store.Doc("/shared/dev"); strings.Contains(d, `"lease"`) {
+		t.Errorf("apply left its lease: %s", d)
+	}
 
 	e.want(0, []string{"destroy", "--yes"}, "destroyed")
 	if d, _ := store.Doc("/shared/dev"); len(api.held()) != 0 || strings.Contains(d, "welcome") {
