@@ -468,3 +468,9 @@
    expect: E_UNKNOWN_TYPE at line 3: a type called without its service. The fix names the call. 
       E_UNKNOWN_TYPE at steier.js:3: fake has no type, read or component Bucket. A type is called as fake.<service>.<Type>(...)
         fix: call it as fake.s3.Bucket(...)
+== 77-syntax
+   expect: LOAD ERROR E_SYNTAX at steier.js:5, the line the parser meets after the call missing its ). 
+   LOAD ERROR E_SYNTAX at steier.js:5: steier.js:5:1: Unexpected token
+== 78-component-syntax
+   expect: LOAD ERROR E_SYNTAX at site/components.js:2, the line of a provider's components that does not parse. 
+   LOAD ERROR E_SYNTAX at site/components.js:2: site/components.js:2:49: Unexpected token

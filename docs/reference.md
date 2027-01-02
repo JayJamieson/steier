@@ -104,6 +104,7 @@ Every error steier reports is `{ code, at, message, fix }`. `at` is the file and
 | Code | When | Fix |
 | --- | --- | --- |
 | `E_PROGRAM` | The program threw, wrote to a resource's outputs, called `steier.provider` indirectly, or called a component with other than a string ID and one object of arguments. | fix the line the error names |
+| `E_SYNTAX` | A file of the program, or of a provider's components, does not parse. | fix the syntax at the line the error names |
 | `E_NONDETERMINISTIC` | The program read the clock or `Math.random`. A fixed `new Date(...)` is fine. | take times and random values from a resource or a read, or write them out |
 | `E_IMPORT` | An import in a provider's components that is not a module of its folder, by a path starting with `./` or `../`, or is an `import()`. Or an import in the program of a module in a provider folder. | import a module of the same folder by a path starting with ./ or ../, and call a provider's components on an instance of it |
 | `E_UNKNOWN_PROVIDER` | `steier.provider` was reached in a way the loader could not see, or a row's provider is neither named nor recorded. | call steier.provider directly, with its source written out |

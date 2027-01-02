@@ -29,8 +29,16 @@ func TestRewrite(t *testing.T) {
 		t.Errorf("Rewrite =\n%s (%d edits)\nwant\n%s (3 edits)", res.Code, res.Edits, want)
 	}
 
-	if _, err := r.Rewrite(ctx, "if (", "bad.js"); err == nil || !strings.Contains(err.Error(), "bad.js") {
-		t.Errorf("a syntax error should fail naming the file, got %v", err)
+	// A syntax error is E_SYNTAX at the line acorn found it on, which for a
+	// missing parenthesis is the line after the one missing it.
+	for _, c := range []struct{ src, at, msg string }{
+		{"if (", "bad.js:1", "bad.js:1:5: Unexpected token"},
+		{"const a = f({ x: 1 }\nconst b = 2\n", "bad.js:2", "bad.js:2:1: Unexpected token"},
+	} {
+		_, err := r.Rewrite(ctx, c.src, "bad.js")
+		if provider.Code(err) != "E_SYNTAX" || provider.At(err) != c.at || err.Error() != c.msg {
+			t.Errorf("Rewrite(%q) = %v (%s at %s), want E_SYNTAX at %s %q", c.src, err, provider.Code(err), provider.At(err), c.at, c.msg)
+		}
 	}
 }
 
@@ -126,7 +134,7 @@ const b = steier.provider(local, {})
 		`steier.provider(s); const s = "./a"; function f({ q: [s2, ...s] }) {}`:       "bound more than once",
 	} {
 		_, err := r.Rewrite(ctx, src, "steier.js")
-		if provider.Code(err) != "E_PROVIDER_SOURCE" || !strings.Contains(err.Error(), msg) || !strings.Contains(err.Error(), "steier.js:1:1") {
+		if provider.Code(err) != "E_PROVIDER_SOURCE" || !strings.Contains(err.Error(), msg) || !strings.HasPrefix(err.Error(), "steier.js:1:1: ") || provider.At(err) != "steier.js:1" {
 			t.Errorf("%s: err = %v, want E_PROVIDER_SOURCE %q", src, err, msg)
 		}
 	}
