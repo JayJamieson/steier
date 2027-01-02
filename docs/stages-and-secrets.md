@@ -56,7 +56,7 @@ At a terminal, `steier secret set` asks for the value and reads one line, showin
 
 steier stores the value in `.steier/stages/<stage>/secrets.json`, a file only you can read. Each machine that runs the stage needs the secret set on it, because steier never writes a secret to the state, even when `steier.json` names a [state store](shared-state.md).
 
-A secret name is letters, digits, `_`, `.` and `-`, up to 128 characters. steier refuses an empty value.
+A secret name is letters, digits, `_`, `.` and `-`, up to 128 characters, and starts with a letter, a digit or `_`. steier refuses an empty value.
 
 ## Supply a secret from the environment
 
