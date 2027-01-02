@@ -286,6 +286,31 @@
     return v;
   }
 
+  // readOptions reads a declaration's third argument, in the only forms it
+  // takes. dependsOn becomes deps; the rest travels to Go as options.
+  const OPTION_NAMES = ["dependsOn"];
+  function readOptions(type, key, o, deps) {
+    const out = {};
+    if (o === undefined || o === null) return out;
+    if (lab(o) || typeof o !== "object" || Array.isArray(o)) fail("E_OPTION", `the options of ${key} are an object, such as { dependsOn: [other] }`);
+    for (const k of Object.keys(o)) {
+      if (!OPTION_NAMES.includes(k)) fail("E_OPTION", `${type} has no option ${k}. The options are ${OPTION_NAMES.join(", ")}`);
+      const v = o[k];
+      if (v === undefined) continue;
+      switch (k) {
+        case "dependsOn": {
+          const list = lab(v)?.kind === "record" ? [v] : v;
+          if (!Array.isArray(list) || list.some((r) => lab(r)?.kind !== "record")) {
+            fail("E_OPTION", `dependsOn of ${key} takes what resource calls returned, one or a list. Not a key or an output`);
+          }
+          for (const r of list) deps.add(lab(r).key);
+          break;
+        }
+      }
+    }
+    return out;
+  }
+
   const declared = new Set();
   let prefix = "";
   function declare(inst, type, id, props, options) {
@@ -305,7 +330,7 @@
     }
     const deps = new Set();
     const sprops = ser(props, deps);
-    for (const d of options?.dependsOn ?? []) ser(d, deps);
+    readOptions(type, key, options, deps);
     deps.delete(key);
     const sconfig = ser(inst.config, deps);
     const row = STATE[key];
