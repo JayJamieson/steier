@@ -38,6 +38,9 @@ type Row struct {
 	// Protect is the protect option as last applied. It still guards the
 	// row after the program stops declaring it.
 	Protect bool `json:"protect,omitempty"`
+	// Retain is the retain option as last applied: when the row leaves the
+	// program, or on destroy, steier drops it and deletes nothing.
+	Retain bool `json:"retain,omitempty"`
 }
 
 // State is one stage's rows, saved to its Store after every change so an

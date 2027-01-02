@@ -21,13 +21,14 @@ import (
 )
 
 // Change is one thing a plan would do. Options are the declared ones, for
-// a change that records them.
+// a change that records them. Physical names what a forget leaves live.
 type Change struct {
-	Key     string          `json:"key"`
-	Action  engine.Action   `json:"action"`
-	At      string          `json:"at,omitempty"`
-	Props   json.RawMessage `json:"props,omitempty"`
-	Options engine.Options  `json:"options,omitzero"`
+	Key      string          `json:"key"`
+	Action   engine.Action   `json:"action"`
+	At       string          `json:"at,omitempty"`
+	Props    json.RawMessage `json:"props,omitempty"`
+	Options  engine.Options  `json:"options,omitzero"`
+	Physical string          `json:"physical,omitempty"`
 }
 
 // View is a plan as the user reads it: the changes of one pass against the
@@ -118,14 +119,19 @@ func markStale(decls []engine.Decl, rows map[string]*state.Row) {
 
 // leaving is what becomes of the rows the program no longer declares, in
 // the order orphans gives, or of every row when declared is nil, as in a
-// destroy. A protected row fails it with E_PROTECTED: its
-// protect comes off only in a deploy that still declares it.
+// destroy. A retained row is forgotten and the rest deleted. A protected
+// row, retained or not, fails it with E_PROTECTED: its protect comes off
+// only in a deploy that still declares it.
 func leaving(rows map[string]*state.Row, declared map[string]bool) ([]Change, error) {
 	var out []Change
 	var protected []string
 	for _, k := range orphans(rows, declared) {
 		if rows[k].Protect {
 			protected = append(protected, k)
+			continue
+		}
+		if rows[k].Retain {
+			out = append(out, Change{Key: k, Action: engine.Forget, Physical: rows[k].Physical})
 			continue
 		}
 		out = append(out, Change{Key: k, Action: engine.Delete})

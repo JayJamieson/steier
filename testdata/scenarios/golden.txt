@@ -149,7 +149,7 @@
 == 26-option-unknown
    expect: E_OPTION at line 4. timeout is no option, and the message lists the ones there are. 
       create  fake.s3.Bucket:assets props={}  (steier.js:3)
-      E_OPTION at steier.js:4: fake.dns.Record has no option timeout. The options are dependsOn, protect
+      E_OPTION at steier.js:4: fake.dns.Record has no option timeout. The options are dependsOn, protect, retain
 == 27-option-dependson-key
    expect: one record in dependsOn is a dep, without a list. Then E_OPTION at line 5, as a key is not a record. 
       create  fake.s3.Bucket:assets props={}  (steier.js:3)
@@ -167,3 +167,9 @@
 == 30-protect-form
    expect: E_OPTION at line 3, as protect is true or false. 
       E_OPTION at steier.js:3: protect of fake.s3.Bucket:assets is true or false, known before apply
+== 31-retain
+   expect: assets takes retain on, a mark. logs keeps retain, so it is same, and a new bucket with both options is a create. 
+      mark    fake.s3.Bucket:assets options={"retain":true} props={}  (steier.js:3)
+      same    fake.s3.Bucket:logs options={"retain":true} props={}  (steier.js:4)
+      create  fake.s3.Bucket:media options={"protect":true,"retain":true} props={}  (steier.js:5)
+      complete, outputs={"outputs":{},"deps":[]}
