@@ -33,6 +33,10 @@ type Runner struct {
 	Lock *state.Lock
 	// Progress, when set, hears about each step as it happens.
 	Progress func(Event)
+	// Sleep, when set, is the wait between the tries of a retry, in place
+	// of a timer, so a test need not wait. It returns ctx's error if ctx
+	// ends first.
+	Sleep func(ctx context.Context, d time.Duration) error
 }
 
 // EventKind names a step of a run.
@@ -294,17 +298,34 @@ func priorOf(row *state.Row) provider.Prior {
 	return provider.Prior{Physical: row.Physical, Config: row.Config, Props: row.Props, Outputs: row.Outputs}
 }
 
-// limits bound one provider call: how long it may take, from the
-// resource's timeouts option, else its type's, else the provider's own.
-type limits struct {
-	op      string // create, update or delete
-	timeout time.Duration
-	written string // the timeout as the option or schema gave it
+// callOptions are the options that bound one resource's provider calls:
+// the declaration's, or the row's for a resource the program dropped.
+type callOptions struct {
+	timeouts provider.Timeouts
+	attempts int
 }
 
-func limitsFor(p provider.Provider, typ, op string, opt provider.Timeouts) limits {
-	l := limits{op: op, written: opt.For(op)}
-	if t, ok := p.Schema().TypeOf(typ); ok && l.written == "" {
+func declaredOptions(d engine.Decl) callOptions {
+	return callOptions{d.Options.Timeouts, d.Options.Retry.Attempts}
+}
+func rowOptions(r *state.Row) callOptions { return callOptions{r.Timeouts, r.Attempts} }
+
+// limits bound one provider call: how long each try may take, from the
+// resource's timeouts option, else its type's, else the provider's own,
+// and how many tries an error the provider declares transient gets.
+type limits struct {
+	op        string // create, update or delete
+	timeout   time.Duration
+	written   string // the timeout as the option or schema gave it
+	attempts  int
+	transient func(code string) bool
+}
+
+func limitsFor(p provider.Provider, typ, op string, o callOptions) limits {
+	sc := p.Schema()
+	l := limits{op: op, written: o.timeouts.For(op), attempts: max(o.attempts, 1),
+		transient: func(code string) bool { return sc.IsTransient(typ, code) }}
+	if t, ok := sc.TypeOf(typ); ok && l.written == "" {
 		l.written = t.Timeouts.For(op)
 	}
 	if l.written != "" {
@@ -313,10 +334,60 @@ func limitsFor(p provider.Provider, typ, op string, opt provider.Timeouts) limit
 	return l
 }
 
-// call runs fn within l. A call that runs past its timeout fails with
-// E_TIMEOUT. What it started stays where it got to, as after a crash, and
-// the next apply picks it up: a create finds its thing by tag.
+// Backoff between the tries of a retry: it doubles from the first, up to
+// the most.
+const (
+	FirstBackoff = time.Second
+	MostBackoff  = 30 * time.Second
+)
+
+func backoff(try int) time.Duration {
+	if try > 6 {
+		return MostBackoff
+	}
+	return min(FirstBackoff<<(try-1), MostBackoff)
+}
+
+// call runs fn within l, trying it again after an error the provider
+// declares transient, up to l.attempts tries. It stops trying when ctx
+// ends or steier abort asks the run to stop. A provider call is idempotent
+// (docs/providers.md), so a try after a failed one is safe. A try that runs
+// past its timeout fails the call with E_TIMEOUT, untried again. What it
+// started stays where it got to, as after a crash, and the next apply picks
+// it up: a create finds its thing by tag.
 func (r *Runner) call(ctx context.Context, l limits, fn func(context.Context) error) error {
+	for try := 1; ; try++ {
+		err := r.try(ctx, l, fn)
+		if err == nil || provider.Code(err) == "E_TIMEOUT" || !l.transient(provider.Code(err)) {
+			return err
+		}
+		if try == l.attempts {
+			if try == 1 {
+				return err
+			}
+			return fmt.Errorf("%w, after %d tries", err, try)
+		}
+		stopped := func() error {
+			if ctx.Err() != nil {
+				return fmt.Errorf("%w, after %d of %d tries: the run was cancelled", err, try, l.attempts)
+			}
+			if r.aborted() {
+				return fmt.Errorf("%w, after %d of %d tries: steier abort stopped the retries", err, try, l.attempts)
+			}
+			return nil
+		}
+		if s := stopped(); s != nil {
+			return s
+		}
+		_ = r.pause(ctx, backoff(try))
+		if s := stopped(); s != nil {
+			return s
+		}
+	}
+}
+
+// try runs fn once, within l's timeout.
+func (r *Runner) try(ctx context.Context, l limits, fn func(context.Context) error) error {
 	cctx, cancel := ctx, context.CancelFunc(func() {})
 	if l.timeout > 0 {
 		cctx, cancel = context.WithTimeout(ctx, l.timeout)
@@ -330,14 +401,37 @@ func (r *Runner) call(ctx context.Context, l limits, fn func(context.Context) er
 	return err
 }
 
-// delete deletes the recorded row within its delete timeout: the one opt
-// gives, else the type's.
-func (r *Runner) delete(ctx context.Context, key string, row *state.Row, opt provider.Timeouts) error {
+// pause waits d between tries, or less when ctx ends or steier abort asks
+// the run to stop.
+func (r *Runner) pause(ctx context.Context, d time.Duration) error {
+	if r.Sleep != nil {
+		return r.Sleep(ctx, d)
+	}
+	done := time.NewTimer(d)
+	defer done.Stop()
+	poll := time.NewTicker(250 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-done.C:
+			return nil
+		case <-poll.C:
+			if r.aborted() {
+				return nil
+			}
+		}
+	}
+}
+
+// delete deletes the recorded row within the limits o gives it.
+func (r *Runner) delete(ctx context.Context, key string, row *state.Row, o callOptions) error {
 	p, err := r.providerFor(row.Provider)
 	if err != nil {
 		return err
 	}
-	err = r.call(ctx, limitsFor(p, row.Type, "delete", opt), func(ctx context.Context) error {
+	err = r.call(ctx, limitsFor(p, row.Type, "delete", o), func(ctx context.Context) error {
 		return p.Delete(ctx, provider.DeleteRequest{Env: r.Engine.Env, Type: row.Type, Key: key, Prior: priorOf(row)})
 	})
 	if err != nil {
@@ -358,7 +452,7 @@ func (r *Runner) applyOne(ctx context.Context, d engine.Decl) error {
 		return err
 	}
 	if d.Action == engine.Replace && prior != nil {
-		if err := r.delete(ctx, d.Key, prior, d.Options.Timeouts); err != nil {
+		if err := r.delete(ctx, d.Key, prior, declaredOptions(d)); err != nil {
 			return fmt.Errorf("delete before replace: %w", err)
 		}
 		prior = nil
@@ -369,7 +463,7 @@ func (r *Runner) applyOne(ctx context.Context, d engine.Decl) error {
 		req.Op, req.Prior = provider.Update, &pr
 	}
 	var out provider.ApplyResult
-	err = r.call(ctx, limitsFor(p, d.Type, string(req.Op), d.Options.Timeouts), func(ctx context.Context) (err error) {
+	err = r.call(ctx, limitsFor(p, d.Type, string(req.Op), declaredOptions(d)), func(ctx context.Context) (err error) {
 		out, err = p.Apply(ctx, req)
 		return err
 	})
@@ -397,7 +491,7 @@ func (r *Runner) leave(ctx context.Context, changes []Change, rows map[string]*s
 		if c.Action == engine.Forget {
 			err = r.State.Drop(ctx, c.Key)
 		} else {
-			err = r.delete(ctx, c.Key, rows[c.Key], rows[c.Key].Timeouts)
+			err = r.delete(ctx, c.Key, rows[c.Key], rowOptions(rows[c.Key]))
 		}
 		if err != nil {
 			r.emit(Event{Kind: EventFailed, Key: c.Key, Action: c.Action, Err: firstLine(err)})
