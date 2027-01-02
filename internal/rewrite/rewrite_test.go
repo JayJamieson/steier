@@ -34,6 +34,35 @@ func TestRewrite(t *testing.T) {
 	}
 }
 
+// TestRewriteKeepsLines checks that every line of a rewritten file keeps its
+// number, so a stack through the rewritten code names the line the author
+// wrote, after a template, a compound assignment or a provider call that
+// spans lines.
+func TestRewriteKeepsLines(t *testing.T) {
+	leakcheck.Check(t)
+	ctx := context.Background()
+	r, err := New(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.Close() })
+
+	src := "const f = steier.provider(\n  \"./fake\",\n  { region: `a\n${x}\nb${y}\n` })\nlet n = 1\nn +=\n  2\nconst t = typeof\n  z\nmark()\n"
+	res, err := r.Rewrite(ctx, src, "steier.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(res.Code, "\n")
+	if got, want := len(lines), strings.Count(src, "\n")+1; got != want {
+		t.Fatalf("rewritten file has %d lines, want %d:\n%s", got, want, res.Code)
+	}
+	for n, want := range map[int]string{4: "x", 5: "y", 7: "let n = 1", 9: "2", 12: "mark()"} {
+		if !strings.Contains(lines[n-1], want) {
+			t.Errorf("line %d = %q, want it to hold %q:\n%s", n, lines[n-1], want, res.Code)
+		}
+	}
+}
+
 func TestProviderCalls(t *testing.T) {
 	leakcheck.Check(t)
 	ctx := context.Background()

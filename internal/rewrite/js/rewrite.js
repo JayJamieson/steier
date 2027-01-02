@@ -139,6 +139,8 @@ function sourceExpr(n, where, consts, bound, seen = new Set()) {
   throw sourceError(where, `steier.provider takes a source written out where it is called: a string such as "./providers/slicer", a conditional on steier.stage between strings, or a const at the top of the file bound to one of those`);
 }
 
+const lineBreaks = (s) => (s.match(/\r\n|[\n\r\u2028\u2029]/g) ?? []).length;
+
 export function rewrite(src, file) {
   const ast = parse(src, { ecmaVersion: "latest", sourceType: "module", preserveParens: true, locations: true });
   const opens = new Map(), closes = new Map(), over = new Map();
@@ -262,7 +264,10 @@ export function rewrite(src, file) {
     for (const t of closes.get(o) ?? []) out += t;
     for (const t of opens.get(o) ?? []) out += t;
     const w = over.get(o);
-    if (w) { out += w.t; i = w.e; }
+    // An overwrite keeps the line breaks of what it replaces, after its
+    // text, so every line of the file keeps its number: a stack names the
+    // line the author wrote.
+    if (w) { out += w.t + "\n".repeat(lineBreaks(src.slice(o, w.e))); i = w.e; }
   }
   out += src.slice(i);
   return { code: out, edits, providers, imports, exports, exportAll };
