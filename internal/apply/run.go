@@ -270,6 +270,10 @@ func (r *Runner) Apply(ctx context.Context, proj *engine.Project, approved *Save
 			}
 			_ = json.Unmarshal(p.Outputs, &out)
 			res.Outputs = out.Outputs
+			// Other stacks read the outputs from the state.
+			if err := r.State.SetStack(ctx, out.Outputs, r.State.StackReads()); err != nil {
+				return end(Failed, "", "%s", err.Error())
+			}
 			return end(Converged, "", "")
 		}
 		if approved != nil {
@@ -597,6 +601,10 @@ func (r *Runner) Destroy(ctx context.Context) Result {
 	var stopped string
 	if err == nil {
 		stopped, err = r.leave(ctx, changes, r.State.Snapshot())
+	}
+	// A destroyed stage has nothing deployed for another stack to read.
+	if err == nil && stopped == "" {
+		err = r.State.ClearStack(ctx)
 	}
 	switch {
 	case err != nil:
