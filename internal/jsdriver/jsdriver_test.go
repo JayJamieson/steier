@@ -282,6 +282,7 @@ func TestImport(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(dir, DriverFile), []byte(driverJS+`
 async function importThing({ type, key, tag, physical }) {
   if (physical === "gone") throw Object.assign(new Error("no thing gone"), { name: "E_NOT_FOUND" });
+  if (physical === "theirs") throw Object.assign(new Error("thing theirs is another stack's\nfix: adopt a thing of your own"), { name: "E_OWNED" });
   return { props: { value: physical + " " + key + " " + tag }, outputs: { echo: type } };
 }
 export { importThing as import };
@@ -291,7 +292,12 @@ export { importThing as import };
 		t.Errorf("Import = %+v, %v", got, err)
 	}
 	req.Physical = "gone"
-	if _, err := p.Import(context.Background(), req); provider.Code(err) != "E_NOT_FOUND" {
+	if _, err := p.Import(context.Background(), req); provider.Code(err) != "E_NOT_FOUND" || provider.Fix(err) != "" {
 		t.Errorf("Import of nothing = %v", err)
+	}
+	// A coded error's last line, fix: ..., is its fix.
+	req.Physical = "theirs"
+	if _, err := p.Import(context.Background(), req); provider.Code(err) != "E_OWNED" || provider.Fix(err) != "adopt a thing of your own" || strings.Contains(err.Error(), "fix:") {
+		t.Errorf("Import of another stack's thing = %v, fix %q", err, provider.Fix(err))
 	}
 }

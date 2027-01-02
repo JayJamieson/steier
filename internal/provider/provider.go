@@ -198,6 +198,36 @@ func WithCode(code string, err error) error {
 	return &codedError{code, err}
 }
 
+// fixedError carries the concrete next step for an error, such as the
+// option to add or the command to run.
+type fixedError struct {
+	fix string
+	err error
+}
+
+func (e *fixedError) Error() string { return e.err.Error() }
+func (e *fixedError) Fix() string   { return e.fix }
+func (e *fixedError) Unwrap() error { return e.err }
+
+// WithFix attaches the next step to take to err. It returns err when err is
+// nil or fix is empty.
+func WithFix(err error, fix string) error {
+	if err == nil || fix == "" {
+		return err
+	}
+	return &fixedError{fix, err}
+}
+
+// Fix returns the fix of the first error in err's chain that has one, or
+// the empty string.
+func Fix(err error) string {
+	var f interface{ Fix() string }
+	if errors.As(err, &f) {
+		return f.Fix()
+	}
+	return ""
+}
+
 // Code returns the code of the first error in err's chain that has one, or
 // the empty string.
 func Code(err error) string {
