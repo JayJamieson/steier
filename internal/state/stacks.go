@@ -42,6 +42,27 @@ type Consumer struct {
 // the producer's, and its stage, as "<path>@<stage>".
 func ConsumerKey(path, stage string) string { return path + "@" + stage }
 
+// ConsumerNames lists consumers as "<project>@<stage> (<path>)", sorted.
+func ConsumerNames(consumers map[string]Consumer) []string {
+	var out []string
+	for key, c := range consumers {
+		path, stage := SplitKey(key)
+		out = append(out, fmt.Sprintf("%s@%s (%s)", c.Project, stage, path))
+	}
+	sort.Strings(out)
+	return out
+}
+
+// SplitKey splits a stack's key, "<path>@<stage>", into its path and
+// stage.
+func SplitKey(key string) (path, stage string) {
+	i := strings.LastIndex(key, "@")
+	if i < 0 {
+		return key, ""
+	}
+	return key[:i], key[i+1:]
+}
+
 func sameJSON(a, b json.RawMessage) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
@@ -314,4 +335,58 @@ func (s *Stacks) reaches(ctx context.Context, dir string, reads []StackRead, see
 		}
 	}
 	return nil
+}
+
+// consumerKey is this stage's key among the consumers of st.
+func (s *Stacks) consumerKey(st *Stage) string {
+	rel, err := filepath.Rel(st.ws.Dir, s.ws.Dir)
+	if err != nil {
+		rel = s.ws.Dir
+	}
+	return ConsumerKey(filepath.ToSlash(rel), s.stage)
+}
+
+// Claim records in the stack at path that this stage uses the outputs
+// named: those alone with exact set, or joined to what the record already
+// names. One with nothing deployed is E_STACK_GONE.
+func (s *Stacks) Claim(ctx context.Context, path, stage string, names []string, exact bool) error {
+	st, err := s.Open(path, stage)
+	if err != nil {
+		return err
+	}
+	key := s.consumerKey(st)
+	err = st.UpdateConsumers(ctx, true, func(m map[string]Consumer) bool {
+		prior, had := m[key]
+		next := joinNames(nil, names)
+		if !exact {
+			next = joinNames(prior.Outputs, names)
+		}
+		if had && prior.Project == s.ws.Project.Name && slices.Equal(prior.Outputs, next) {
+			return false
+		}
+		m[key] = Consumer{Project: s.ws.Project.Name, Outputs: next}
+		return true
+	})
+	if errors.Is(err, ErrNotDeployed) {
+		return provider.Errorf("E_STACK_GONE", "%s@%s: nothing is deployed in stage %s of %s", path, stage, stage, st.Project)
+	}
+	return err
+}
+
+// Release removes this stage's record from the stack at path. A stack
+// that is gone holds no record, and is left alone.
+func (s *Stacks) Release(ctx context.Context, path, stage string) error {
+	st, err := s.Open(path, stage)
+	if provider.Code(err) == "E_STACK_GONE" {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	key := s.consumerKey(st)
+	return st.UpdateConsumers(ctx, false, func(m map[string]Consumer) bool {
+		_, had := m[key]
+		delete(m, key)
+		return had
+	})
 }

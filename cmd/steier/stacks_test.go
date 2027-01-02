@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -52,6 +53,15 @@ func newStacks(t *testing.T) *stacks {
 	return s
 }
 
+// consumers is the consumers record in core's state document, the last
+// field, or "" when there is none.
+func (s *stacks) consumers() string {
+	doc, _ := s.store.Doc("/core/dev")
+	var fields map[string]json.RawMessage
+	_ = json.Unmarshal([]byte(doc), &fields)
+	return string(fields["consumers"])
+}
+
 func TestStackOutputs(t *testing.T) {
 	s := newStacks(t)
 	app := s.head + `const core = steier.outputs("../core", { stage: steier.stage })
@@ -96,6 +106,42 @@ export const region = "au"
 	s.app.write("steier.js", strings.Replace(app, "steier.stage", `"prod"`, 1))
 	s.app.want(1, []string{"plan"}, "E_STACK_GONE", "project core has no stage prod")
 
+	// core can't drop an output app uses.
+	s.app.write("steier.js", app+"export const region = core.region\n")
+	s.app.want(0, []string{"apply", "--yes"}, "converged")
+	if c := s.consumers(); !strings.Contains(c, `"../app@dev": {`) || !strings.Contains(c, `"project": "app"`) || !strings.Contains(c, `"region"`) {
+		t.Fatalf("core's consumers are %q", c)
+	}
+	withoutRegion := s.head + `const db = slicer.vm.VM("db", { cpus: 1, ramGb: 1 })
+export const dbIp = db.ip
+`
+	s.core.write("steier.js", withoutRegion)
+	s.core.want(1, []string{"plan"}, "E_HAS_CONSUMERS", "app@dev (../app) uses region")
+	s.core.want(1, []string{"apply", "--yes"}, "E_HAS_CONSUMERS")
+	// Once app stops reading it, its record names dbIp alone.
+	s.app.write("steier.js", app)
+	s.app.want(0, []string{"apply", "--yes"}, "converged")
+	if c := s.consumers(); !strings.Contains(c, `"dbIp"`) || strings.Contains(c, `"region"`) {
+		t.Fatalf("core's consumers are %q", c)
+	}
+	s.core.want(0, []string{"apply", "--yes"}, "converged")
+
+	// Two stacks can't read each other.
+	s.core.write("steier.js", withoutRegion+`export const web = steier.outputs("../app", { stage: steier.stage }).db
+`)
+	s.core.want(1, []string{"plan"}, "E_STACK_CYCLE at steier.js:4", "core@dev reads app@dev, which reads core@dev")
+	s.core.write("steier.js", withoutRegion)
+
+	// core can't be destroyed while app reads it, and app's destroy
+	// releases it.
+	s.core.want(1, []string{"destroy", "--yes"}, "E_HAS_CONSUMERS", "app@dev (../app) read this stack's outputs")
+	s.app.want(0, []string{"destroy", "--yes"}, "destroyed")
+	if c := s.consumers(); c != "" {
+		t.Errorf("app's destroy left its record: %s", c)
+	}
+	s.core.want(0, []string{"destroy", "--yes"}, "destroyed")
+	s.app.want(1, []string{"plan"}, "E_STACK_GONE", "nothing is deployed in stage dev of core")
+
 	if strings.Contains(s.app.seen.String()+s.core.seen.String(), "state-secret") {
 		t.Fatal("the state token reached the output")
 	}
@@ -114,6 +160,10 @@ export const peer = steier.stage === "dev" ? steier.outputs(".", { stage: "prod"
 	e.want(0, []string{"apply", "--stage", "prod"}, `"peer":null`)
 	e.want(0, []string{"plan"}, "reads .@prod: name", `"peer":"solo-prod"`)
 	e.want(0, []string{"apply"}, `"peer":"solo-prod"`)
+	e.want(1, []string{"destroy", "--stage", "prod"}, "E_HAS_CONSUMERS", "solo@dev (.) read this stack's outputs")
+	e.want(1, []string{"stage", "rm", "prod"}, "E_HAS_CONSUMERS", "solo@dev (.) read stage prod")
+	e.want(0, []string{"destroy"}, "destroyed")
+	e.want(0, []string{"destroy", "--stage", "prod"}, "destroyed")
 	e.write("steier.js", `export const name = steier.outputs(".", { stage: steier.stage }).name
 `)
 	e.want(1, []string{"plan"}, "E_STACK_CYCLE", "solo@dev reads its own outputs")

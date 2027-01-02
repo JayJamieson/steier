@@ -167,9 +167,10 @@ func (w *Workspace) AddStage(name string) error {
 }
 
 // RemoveStage removes a stage from steier.json and deletes its local state
-// and secrets. It refuses a stage whose state holds resources unless force
-// is set, and then forgets them without deleting anything live, emptying
-// the state in its store.
+// and secrets. It refuses a stage whose state holds resources, or that
+// another stack reads, unless force is set, and then forgets them without
+// deleting anything live, emptying the state in its store. Either way, the
+// stacks the stage reads forget it.
 func (w *Workspace) RemoveStage(ctx context.Context, name string, force bool) (forgotten int, err error) {
 	st, err := w.Stage(name)
 	if err != nil {
@@ -184,6 +185,9 @@ func (w *Workspace) RemoveStage(ctx context.Context, name string, force bool) (f
 		return 0, err
 	}
 	defer lock.Close()
+	if c := s.StackConsumers(); len(c) > 0 && !force {
+		return 0, provider.Errorf("E_HAS_CONSUMERS", "%s read stage %s. Destroy them, or change them to stop reading it, first, or --force removes it anyway", strings.Join(ConsumerNames(c), ", "), name)
+	}
 	if n := s.Len(); n > 0 && !force {
 		var protected []string
 		for _, k := range s.Keys() {
@@ -196,8 +200,13 @@ func (w *Workspace) RemoveStage(ctx context.Context, name string, force bool) (f
 		}
 		return 0, fmt.Errorf("stage %s holds %d resource(s). steier destroy --stage %s deletes them first, or --force forgets them and deletes nothing", name, n, name)
 	}
+	for _, r := range s.StackReads() {
+		if err := w.Stacks(name).Release(ctx, r.Path, r.Stage); err != nil {
+			return 0, fmt.Errorf("removing stage %s from the consumers of %s: %w", name, r.Key(), err)
+		}
+	}
 	n := s.Len()
-	if n > 0 {
+	if n > 0 || s.StackOutputs() != nil {
 		// A store outside .steier outlives the directory removed below, and
 		// a stage added again by the same name would find the rows.
 		if err := s.clear(ctx); err != nil {
