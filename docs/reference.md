@@ -75,7 +75,7 @@ At apply, once the values land, the program runs again. When what it does past t
 
 ## Reads
 
-A read, such as `slicer.groups.getGroup({ name: "vm" })`, asks the provider about something steier does not manage. Its result is a plain, known value. A failed read stops the plan with `E_READ` or the provider's code.
+A read, such as `slicer.groups.getGroup({ name: "vm" })`, asks the provider about something steier does not manage. Its result is a plain, known value. A read whose args hold a value known only after apply runs after apply, and its result is pending until then. When the read's schema declares its `result`, a pending result's fields are typed, as outputs are, and reading one it does not declare is `E_NO_SUCH_ATTR`. A failed read stops the plan with `E_READ` or the provider's code, and so does a result that does not fit its schema.
 
 ## Outputs
 
@@ -120,7 +120,7 @@ Every error steier reports is `{ code, at, message, fix }`. `at` is the file and
 | `E_UNKNOWN_PROP` | The type has no such prop, or the provider no such config key. | use one of the names the message lists |
 | `E_MISSING_PROP` | A declaration leaves out a prop the schema marks `required`, or gives it `undefined`. | add the props the message lists |
 | `E_PROP_TYPE` | A prop, or an element or member of one that its schema describes with `of` or `fields`, is given a value known at plan not to be its schema's type: a literal, text joined around a value known after apply, or an output of another type. A value known only after apply whose type the plan does not know fits any prop. | pass a value of the type the message names |
-| `E_NO_SUCH_ATTR` | The type has no such output. | read one of the outputs the message lists |
+| `E_NO_SUCH_ATTR` | The type has no such output, or an object output or a read's result, whose schema declares its fields, has no such field. | read one of the outputs or fields the message lists |
 | `E_ID_DERIVED` | A resource's or component's ID is built from a resource output. | key the resource by a literal, an index or a value known at plan |
 | `E_DUPLICATE_KEY` | Two resources share a key. | give one of them another ID, or put one in a steier.component |
 | `E_OPTION` | A resource's options name an option there is not, or give one in another form. `steier.outputs` without its stage, or with a path or stage not in its form. | write the option in the form the reference shows |
@@ -148,7 +148,7 @@ Every error steier reports is `{ code, at, message, fix }`. `at` is the file and
 | `E_OWNED` | At apply: a create found a thing of its name that this stack did not make, or an update found its thing's name on another resource's. | adopt it with the ID in the message, or change the ID |
 | `E_RESOURCE_GONE` | At apply: an update found its thing gone. | run steier refresh --write --stage `<stage>`, then plan again |
 | `E_TIMEOUT` | At apply: a create, update or delete ran past its timeout. | apply again to pick up what it started, or raise the timeouts option |
-| `E_READ` | A read, or a read of another stack's state, failed with no code of its own. | the message says what failed; fix it and plan again |
+| `E_READ` | A read, or a read of another stack's state, failed with no code of its own, or a read returned a result that does not fit the `result` its schema declares. | the message says what failed; fix it and plan again |
 | `E_NO_PROJECT` | The directory has no `steier.json`. | run steier init, or pass --dir with the project's directory |
 | `E_STAGE_UNKNOWN` | A `--stage` the project does not have. | run steier stage new `<stage>`, or pass a stage steier stage ls lists |
 | `E_STAGE_NOT_EMPTY` | `stage rm` of a stage that holds resources. | run steier destroy --stage `<stage>` first; --force forgets them on purpose and deletes nothing |
@@ -214,4 +214,4 @@ Config: `url` is the daemon's unix socket path (starting with `/` or `./`) or it
 
 `steier --help` lists them. Each takes `--dir <project>` and `--json`, and the stage-scoped ones take `--stage <name>` (default `dev`).
 
-**The loop.** Edit `steier.js`, run `steier plan --json` and read `diagnostics` first: each is `{ code, at, message, fix }`, so apply the `fix` (see Errors). Then read the plan's `changes`, its `stop`, where a cut ended the pass, and its `previews`. Apply, and read `status`: `converged`, `incomplete` with the next plan in `next`, which another `steier apply` applies, `aborted`, or `failed` with `diagnostics`, one for each change that failed, with its `key`. A command's other errors print `{ error, code, diagnostics }`. Exit codes: 0 done, 1 failed, 2 a usage error, or drift for `refresh --check`, 3 incomplete.
+**The loop.** Edit `steier.js`, run `steier plan --json` and read `diagnostics` first: each is `{ code, at, message, fix }`, so apply the `fix` (see Errors). Then read the plan's `complete`, false when a cut ended the pass before the program's end, its `summary`, the changes counted by action, such as `{ "create": 7 }`, its `changes`, its `stop`, where the cut was, and its `previews`, each a plan of its own. Apply, and read `status`: `converged`, `incomplete` with the next plan in `next`, which another `steier apply` applies, `aborted`, or `failed` with `diagnostics`, one for each change that failed, with its `key` and the keys `blocked` by it, left undone because they wait on it, directly or through one another. A failed `destroy` reports the same. A command's other errors print `{ error, code, diagnostics }`. Exit codes: 0 done, 1 failed, 2 a usage error, or drift for `refresh --check`, 3 incomplete.

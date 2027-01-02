@@ -4,6 +4,7 @@ package apply
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -885,5 +886,92 @@ func TestFingerprintCoversComponents(t *testing.T) {
 	}
 	if res := f.apply(saved); res.Status != Converged {
 		t.Errorf("apply of the saved plan with the files restored = %+v", res)
+	}
+}
+
+// TestPlanJSONSaysCompleteAndSummary: a plan's JSON says whether its pass
+// ran to the end, and counts its changes by action.
+func TestPlanJSONSaysCompleteAndSummary(t *testing.T) {
+	f := newFixture(t)
+	read := func(v *View) map[string]any {
+		t.Helper()
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out map[string]any
+		if err := json.Unmarshal(b, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	got := read(f.runner.Plan(context.Background(), f.project()))
+	if s, _ := json.Marshal(got["summary"]); got["complete"] != true || string(s) != `{"create":3}` {
+		t.Errorf("a new stage's plan: complete %v, summary %s", got["complete"], s)
+	}
+	f.mustConverge()
+	f.write(`steier.provider("./fake").s3.Bucket("assets", { name: "assets", versioning: true })` + "\n")
+	got = read(f.runner.Plan(context.Background(), f.project()))
+	if s, _ := json.Marshal(got["summary"]); got["complete"] != true || string(s) != `{"delete":2,"update":1}` {
+		t.Errorf("an update and two deletes: complete %v, summary %s", got["complete"], s)
+	}
+	// A pass that stops at a cut is not complete, and the summary counts
+	// the changes before it. So does each preview's.
+	f.write(`const fake = steier.provider("./fake")
+const b = fake.s3.Bucket("assets", { name: "assets" })
+const c = fake.s3.Bucket("cache", { name: "cache" })
+fake.s3.Bucket("logs", { name: c.arn.slice(0, 3) })
+`)
+	got = read(f.runner.Plan(context.Background(), f.project()))
+	if s, _ := json.Marshal(got["summary"]); got["complete"] != false || string(s) != `{"create":1}` {
+		t.Errorf("a plan cut short: complete %v, summary %s", got["complete"], s)
+	}
+	f.write(`steier.provider("./fake")
+`)
+	got = read(f.runner.Plan(context.Background(), f.project()))
+	if s, _ := json.Marshal(got["summary"]); got["complete"] != true || string(s) != `{"delete":3}` {
+		t.Errorf("a plan with no declarations: complete %v, summary %s", got["complete"], s)
+	}
+}
+
+// TestFailureNamesWhatItBlocked: a change that fails names the changes
+// left undone because they wait on it, directly or through one another.
+func TestFailureNamesWhatItBlocked(t *testing.T) {
+	f := newFixture(t)
+	f.write(program + `fake.s3.Bucket("logs", { name: "logs" })
+`)
+	f.fake.Fail("fake.s3.Bucket:assets", "E_INVALID", 1)
+	res := f.apply(nil)
+	if len(res.Diagnostics) != 1 {
+		t.Fatalf("apply = %+v", res)
+	}
+	d := res.Diagnostics[0]
+	if d.Key != "fake.s3.Bucket:assets" || strings.Join(d.Blocked, ",") != "fake.dns.Record:api,fake.lambda.Function:api" {
+		t.Errorf("the failure = %+v", d)
+	}
+	// One that holds nothing up says so.
+	f.fake.Fail("fake.s3.Bucket:tmp", "E_INVALID", 1)
+	f.write(`steier.provider("./fake").s3.Bucket("tmp", { name: "tmp" })` + "\n")
+	res = f.apply(nil)
+	if len(res.Diagnostics) != 1 || res.Diagnostics[0].Key != "fake.s3.Bucket:tmp" || res.Diagnostics[0].Blocked == nil || len(res.Diagnostics[0].Blocked) != 0 {
+		t.Errorf("a failure that blocks nothing = %+v", res.Diagnostics)
+	}
+	b, _ := json.Marshal(res.Diagnostics[0])
+	if !strings.Contains(string(b), `"blocked":[]`) {
+		t.Errorf("a failure that blocks nothing says so: %s", b)
+	}
+
+	// A delete that fails holds up what the row depends on: those go
+	// only after it.
+	f.write(program)
+	f.mustConverge()
+	f.fake.Fail("fake.dns.Record:api", "E_INVALID", 1)
+	res = f.runner.Destroy(context.Background())
+	if res.Status != Failed || len(res.Diagnostics) != 1 {
+		t.Fatalf("destroy = %+v", res)
+	}
+	d = res.Diagnostics[0]
+	if d.Key != "fake.dns.Record:api" || strings.Join(d.Blocked, ",") != "fake.lambda.Function:api,fake.s3.Bucket:assets" {
+		t.Errorf("the failed delete = %+v", d)
 	}
 }

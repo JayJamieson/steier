@@ -223,10 +223,15 @@ func (r *Runner) Apply(ctx context.Context, proj *engine.Project, approved *Save
 		}
 		return res
 	}
-	// endErr fails the run with err, and the fix it carries.
+	// endErr fails the run with err, and the fix it carries. A change
+	// that failed names its key and what it blocked.
 	endErr := func(err error) Result {
 		res.Fix = provider.Fix(err)
-		return end(Failed, provider.Code(err), "%s", err.Error())
+		out := end(Failed, provider.Code(err), "%s", err.Error())
+		if f := (*failure)(nil); errors.As(err, &f) && len(out.Diagnostics) == 1 {
+			out.Diagnostics[0].Key, out.Diagnostics[0].Blocked = f.key, f.blocked
+		}
+		return out
 	}
 	// endStop fails the run where the program broke a rule.
 	endStop := func(st *engine.Stop) Result {
@@ -440,6 +445,7 @@ func (r *Runner) Apply(ctx context.Context, proj *engine.Project, approved *Save
 				}
 				d := diag.FromError(o.err, dc)
 				d.Key, d.At, d.Message = o.d.Key, o.d.At, fmt.Sprintf("%s %s: %s", o.d.Action, o.d.Key, d.Message)
+				d.Blocked = blockedBy(o.d.Key, waiting, func(w engine.Decl) string { return w.Key }, func(w engine.Decl) []string { return w.Deps })
 				res.Diagnostics = append(res.Diagnostics, d)
 				r.emit(Event{Kind: EventFailed, Round: round, Key: o.d.Key, Action: o.d.Action, Err: firstLine(o.err)})
 			} else {
@@ -673,10 +679,45 @@ func (r *Runner) record(ctx context.Context, d engine.Decl, props, outputs json.
 	return r.State.Record(ctx, d.Key, row, r.Providers.Origin(d.Provider))
 }
 
+// failure is a change that failed, with the keys its failure left undone.
+type failure struct {
+	key     string
+	blocked []string
+	err     error
+}
+
+func (f *failure) Error() string { return f.err.Error() }
+func (f *failure) Unwrap() error { return f.err }
+
+// blockedBy is what the failure of key holds up: the changes of rest that
+// wait on it, directly or through one another, by their keys. waitsOn
+// names what a change waits on.
+func blockedBy[T any](key string, rest []T, keyOf func(T) string, waitsOn func(T) []string) []string {
+	held := map[string]bool{key: true}
+	out := []string{}
+	for grew := true; grew; {
+		grew = false
+		for _, c := range rest {
+			k := keyOf(c)
+			if held[k] {
+				continue
+			}
+			if slices.ContainsFunc(waitsOn(c), func(w string) bool { return held[w] }) {
+				held[k], grew = true, true
+				out = append(out, k)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // leave carries out what leaving planned, in order, until one fails or the
-// run halts. It returns the change the run halted before.
+// run halts. It returns the change the run halted before. A failure names
+// the rows left after it that wait for it to go: those the failed row
+// depends on, as rows deps records, directly or through one another.
 func (r *Runner) leave(ctx context.Context, changes []Change, rows map[string]*state.Row) (stopped string, err error) {
-	for _, c := range changes {
+	for i, c := range changes {
 		if r.halted(ctx, true) != nil {
 			return fmt.Sprintf("%s %s", c.Action, c.Key), nil
 		}
@@ -688,7 +729,16 @@ func (r *Runner) leave(ctx context.Context, changes []Change, rows map[string]*s
 		}
 		if err != nil {
 			r.emit(Event{Kind: EventFailed, Key: c.Key, Action: c.Action, Err: firstLine(err)})
-			return "", provider.WithFix(provider.WithCode(provider.Code(err), fmt.Errorf("%s %s: %s", c.Action, c.Key, firstLine(err))), provider.Fix(err))
+			// A row waits for every row that depends on it to go.
+			dependents := map[string][]string{}
+			for k, row := range rows {
+				for _, d := range row.Deps {
+					dependents[d] = append(dependents[d], k)
+				}
+			}
+			blocked := blockedBy(c.Key, changes[i+1:], func(c Change) string { return c.Key }, func(c Change) []string { return dependents[c.Key] })
+			err = provider.WithFix(provider.WithCode(provider.Code(err), fmt.Errorf("%s %s: %s", c.Action, c.Key, firstLine(err))), provider.Fix(err))
+			return "", &failure{c.Key, blocked, err}
 		}
 		r.emit(Event{Kind: EventDone, Key: c.Key, Action: c.Action, Physical: c.Physical})
 	}
@@ -734,7 +784,11 @@ func (r *Runner) Destroy(ctx context.Context) Result {
 	case err != nil:
 		res.Status, res.Code, res.Message = Failed, provider.Code(err), err.Error()
 		res.Fix = provider.Fix(err)
-		res.Diagnostics = []diag.Diagnostic{diag.FromError(err, diag.Context{Stage: r.Engine.Env.Stage})}
+		d := diag.FromError(err, diag.Context{Stage: r.Engine.Env.Stage})
+		if f := (*failure)(nil); errors.As(err, &f) {
+			d.Key, d.Blocked = f.key, f.blocked
+		}
+		res.Diagnostics = []diag.Diagnostic{d}
 	case stopped != "":
 		res.Status, res.Code, res.Message = stop(r.halted(ctx, false), stopped)
 	}

@@ -1,0 +1,14 @@
+{
+  "name": "p",
+  "types": {
+    "a.Thing": { "props": { "name": { "type": "string" } }, "outputs": { "id": { "type": "string" } } },
+    "a.Use": { "props": { "text": { "type": "string" }, "n": { "type": "number" } }, "outputs": {} }
+  },
+  "reads": {
+    "a.find": {
+      "args": { "id": { "type": "string" } },
+      "result": { "type": "object", "fields": { "name": { "type": "string" }, "version": { "type": "any" } } }
+    },
+    "a.raw": { "args": { "id": { "type": "string" } } }
+  }
+}

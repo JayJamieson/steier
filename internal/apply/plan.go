@@ -66,6 +66,27 @@ func (v *View) Failed() bool {
 // Complete reports whether the pass ran to the end of the program.
 func (v *View) Complete() bool { return v.Error == "" && v.Stop == nil }
 
+// Summary counts the view's changes by action, leaving out an action with
+// none. A preview's changes count in the preview's own summary.
+func (v *View) Summary() map[engine.Action]int {
+	out := map[engine.Action]int{}
+	for _, c := range v.Changes {
+		out[c.Action]++
+	}
+	return out
+}
+
+// MarshalJSON adds complete and summary to the view's fields, so a reader
+// of the JSON need not work them out from stop and changes.
+func (v View) MarshalJSON() ([]byte, error) {
+	type plain View
+	return json.Marshal(struct {
+		plain
+		Complete bool                  `json:"complete"`
+		Summary  map[engine.Action]int `json:"summary"`
+	}{plain(v), v.Complete(), v.Summary()})
+}
+
 // NewView reads an engine plan against st. rotated holds the rows whose
 // secrets changed since they were applied.
 func NewView(pl *engine.Plan, st *state.State, rotated map[string]bool) *View {
@@ -165,7 +186,8 @@ func fillFixes(v *View, c diag.Context) {
 // the program broke, or an error it threw, which is E_PROGRAM.
 func Diagnose(v *View, c diag.Context) []diag.Diagnostic {
 	out := []diag.Diagnostic{}
-	seen := map[diag.Diagnostic]bool{}
+	type seenKey struct{ code, at, message, fix string }
+	seen := map[seenKey]bool{}
 	var walk func(*View)
 	walk = func(v *View) {
 		var d diag.Diagnostic
@@ -175,8 +197,8 @@ func Diagnose(v *View, c diag.Context) []diag.Diagnostic {
 		case st != nil && st.Kind == engine.StopError:
 			d = diag.New(st.Code, st.At, st.Message, st.Fix, c)
 		}
-		if d.Code != "" && !seen[d] {
-			seen[d] = true
+		if k := (seenKey{d.Code, d.At, d.Message, d.Fix}); d.Code != "" && !seen[k] {
+			seen[k] = true
 			out = append(out, d)
 		}
 		for _, pv := range v.Previews {

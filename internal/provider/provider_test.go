@@ -190,3 +190,56 @@ func TestSchemaKinds(t *testing.T) {
 		}
 	}
 }
+
+func TestSchemaEcho(t *testing.T) {
+	ok := `{"name":"fake","types":{"a.B":{"props":{"s":{"type":"string"},"l":{"type":"list"},"m":{"type":"map"},"n":{"type":"number"},"t":{"type":"string","secretOk":true}},` +
+		`"outputs":{"s":{"type":"string","echo":"s"},"l":{"type":"list","of":{"type":"string"},"echo":"l"},"m":{"type":"object","echo":"m"},"n":{"type":"number","echo":"n"},"t":{"type":"string","echo":"t"}}}}}`
+	if _, err := ParseSchema([]byte(ok)); err != nil {
+		t.Errorf("an echo of a prop of each type: %v", err)
+	}
+	for bad, msg := range map[string]string{
+		`{"name":"fake","types":{"a.B":{"props":{},"outputs":{"x":{"type":"string","echo":"nope"}}}}}`:                                 "echoes nope, which is not a prop",
+		`{"name":"fake","types":{"a.B":{"props":{"p":{"type":"list"}},"outputs":{"x":{"type":"string","echo":"p"}}}}}`:                 "a.B output x, of type string, echoes p, a prop of type list",
+		`{"name":"fake","types":{"a.B":{"props":{"p":{"type":"any"}},"outputs":{"x":{"type":"string","echo":"p"}}}}}`:                  "echoes p, a prop of type any",
+		`{"name":"fake","types":{"a.B":{"props":{"p":{"type":"string","secret":true}},"outputs":{"x":{"type":"string","echo":"p"}}}}}`: "echoes p, a secret prop",
+	} {
+		if _, err := ParseSchema([]byte(bad)); err == nil || !strings.Contains(err.Error(), msg) {
+			t.Errorf("%s: err = %v, want %q", bad, err, msg)
+		}
+	}
+}
+
+func TestSchemaReadResult(t *testing.T) {
+	ok := `{"name":"fake","types":{},"reads":{"a.find":{"result":{"type":"object","fields":{"name":{"type":"string"},"version":{"type":"any"},"tags":{"type":"list","of":{"type":"any"}}}}},"a.raw":{}}}`
+	s, err := ParseSchema([]byte(ok))
+	if err != nil {
+		t.Fatalf("a result with any in it: %v", err)
+	}
+	for bad, msg := range map[string]string{
+		`{"name":"fake","types":{},"reads":{"a.find":{"result":{"type":"int"}}}}`:                                       "a.find.result has type \"int\"",
+		`{"name":"fake","types":{},"reads":{"a.find":{"result":{"type":"object","fields":{"n":{}}}}}}`:                  "a.find.result.n has type \"\"",
+		`{"name":"fake","types":{},"reads":{"a.find":{"result":{"type":"list","of":{"type":"string","stable":true}}}}}`: "a.find.result[] has a flag",
+	} {
+		if _, err := ParseSchema([]byte(bad)); err == nil || !strings.Contains(err.Error(), msg) {
+			t.Errorf("%s: err = %v, want %q", bad, err, msg)
+		}
+	}
+	r, _ := s.ReadOf("fake.a.find")
+	for v, msg := range map[string]string{
+		`{"name":"x","version":[1],"tags":[1,"a"],"extra":true}`: "",
+		`null`:                        "",
+		`{"name":null}`:               "",
+		`{}`:                          "",
+		`[]`:                          "result is a list, and the schema says object",
+		`{"name":1}`:                  "result.name is a number, and the schema says string",
+		`{"name":"x","tags":{"a":1}}`: "result.tags is an object, and the schema says list",
+	} {
+		err := r.Result.CheckResult(json.RawMessage(v))
+		if msg == "" && err != nil || msg != "" && (err == nil || err.Error() != msg) {
+			t.Errorf("CheckResult(%s) = %v, want %q", v, err, msg)
+		}
+	}
+	if _, ok := s.ReadOf("other.a.find"); ok {
+		t.Error("ReadOf found a read of another provider")
+	}
+}

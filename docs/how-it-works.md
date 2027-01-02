@@ -52,7 +52,9 @@ A source is a folder of the project, or a remote one that `steier lock` pinned (
  web.ip.slice(0, 3)                          → Proxy trap → PLAIN CUT, the pass ends at that line
  web.ip.startsWith("10.")                    → a question, as web.ip === "x" is: cut where it decides or is used
  { ...web.disks }                            → __d.copy: a pending list copied is a pending object, the same ref
- slicer.groups.getGroup({ name })            → READ CUT → Go runs the read off the owner goroutine, caches it, reruns
+ slicer.groups.getGroup({ name })            → READ CUT → Go runs the read off the owner goroutine, checks it fits the
+                                                read's result type, caches it, reruns. Args known only after apply:
+                                                the result is PENDING, typed by the schema's result when it has one
  steier.asset("files/index.html")            → ASSET CUT → Go hashes the file or folder off the owner goroutine, caches it, reruns
  VM("db", {...}, { adopt: "vm-3" }), no row   → IMPORT CUT → Go runs driver.import off the owner goroutine, caches it,
                                                 reruns; the declaration is planned against what is live as if it were the row
@@ -293,7 +295,9 @@ Without `state` in `steier.json`, the store is `state.json`, and its version is 
    Go      provider.WithFix(err, fix)
  diag.New(code, at, message, fix)  → fix empty: the catalog's, with the stage filled in
  plan --json    { plan, saved, diagnostics: [{ code, at, message, fix }] }   each rule a pass broke, previews too
- apply --json   { status, ..., diagnostics: [{ code, at, key, message, fix }] }  one per failed change
+                plan: { complete, summary: { create: 7 }, changes, stop, previews, outputs }
+ apply --json   { status, ..., diagnostics: [{ code, at, key, message, fix, blocked }] }  one per failed change
+                blocked: the keys left undone because they wait on it. A delete waits for its dependents
  terminal       the message, then "  fix: ..." under it
 ```
 

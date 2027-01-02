@@ -1,0 +1,9 @@
+{
+  "name": "p",
+  "types": {
+    "net.Net": {
+      "props": { "key": { "type": "string", "secret": true } },
+      "outputs": { "key": { "type": "string", "echo": "key" } }
+    }
+  }
+}

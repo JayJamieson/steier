@@ -17,6 +17,6 @@
     }
   },
   "reads": {
-    "note.count": {}
+    "note.count": { "result": { "type": "number" } }
   }
 }

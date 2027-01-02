@@ -71,6 +71,53 @@
    expect: dbUrl is a $join holding a $secret part. No secret value anywhere. 
       create  fake.lambda.Function:api props={"dbUrl":{"$join":["postgres://app:",{"$secret":"secret:db"},"@db:5432/app"]}}  (steier.js:4)
       complete, outputs={"outputs":{},"deps":[]}
+== 100-echo-list
+   expect: a's cidrs and labels echo known props, so they are known at plan: index, spread, length and a member flow with no cut. b's cidrs hold a value known after apply, so b.cidrs is pending, and its element a pending string. 
+      create  p.net.Net:a props={"name":"a","cidrs":["10.0.0.0/24","10.0.1.0/24"],"labels":{"env":"dev"}}  (steier.js:3)
+      create  p.net.Use:first deps=p.net.Net:a props={"value":"10.0.0.0/24","all":["10.0.0.0/24","10.0.1.0/24","10.0.2.0/24"],"env":"dev","count":2}  (steier.js:4)
+      create  p.net.Net:b deps=p.net.Net:a props={"name":"b","cidrs":[{"$pending":"p.net.Net:a.id"}]}  (steier.js:5)
+      create  p.net.Use:pending deps=p.net.Net:b props={"value":{"$pending":"p.net.Net:b.cidrs[0]"}}  (steier.js:6)
+      complete, outputs={"outputs":{},"deps":[]}
+== 101-echo-secret
+   expect: a secretOk prop that holds a secret handle is not echoed: its outputs stay pending, so no handle reaches a prop that is not secretOk. A known secretOk prop is echoed. 
+      create  p.net.Net:s props={"name":"s","tokens":["plain",{"$secret":"secret:t"}],"auth":{"$join":["Bearer ",{"$secret":"secret:t"}]}}  (steier.js:3)
+      create  p.net.Use:u deps=p.net.Net:s props={"value":{"$pending":"p.net.Net:s.tokens[0]"},"auth":{"$pending":"p.net.Net:s.auth"}}  (steier.js:4)
+      create  p.net.Net:k props={"name":"k","tokens":["plain"],"auth":"none"}  (steier.js:5)
+      create  p.net.Use:v deps=p.net.Net:k props={"value":"plain","auth":"none"}  (steier.js:6)
+      complete, outputs={"outputs":{},"deps":[]}
+== 102-echo-secret-prop
+   expect: LOAD ERROR: an output cannot echo a secret prop, whose value is always a handle. 
+   LOAD ERROR E_PROVIDER_LOAD steier.js:2:11: provider ./p: schema: net.Net output key echoes key, a secret prop: an output cannot hold a secret handle
+== 103-read-typed
+   expect: a complete plan. The read's args are known after apply, so its result is pending, typed by the schema's result: its string, number and list fields fit props of their types, an element is a pending string, and a spread of it flows field by field. 
+      create  fake.s3.Bucket:assets props={"name":"assets"}  (steier.js:3)
+      create  fake.dns.Record:region props={"name":"region","value":{"$pending":"read:fake.s3.findBucket({\"name\":{\"$pending\":\"fake.s3.Bucket:assets.arn\"}}).region"}}  (steier.js:5)
+      create  fake.dns.Record:tag props={"name":"tag","value":{"$pending":"read:fake.s3.findBucket({\"name\":{\"$pending\":\"fake.s3.Bucket:assets.arn\"}}).tags[0]"}}  (steier.js:6)
+      create  fake.lambda.Function:fn props={"size":{"$pending":"read:fake.s3.findBucket({\"name\":{\"$pending\":\"fake.s3.Bucket:assets.arn\"}}).port"},"bucket":{"$pending":"read:fake.s3.findBucket({\"name\":{\"$pending\":\"fake.s3.Bucket:assets.arn\"}}).arn"},"env":{"arn":{"$pending":"read:fake.s3.findBucket({\"name\":{\"$pending\":\"fake.s3.Bucket:assets.arn\"}}).arn"},"region":{"$pending":"read:fake.s3.findBucket({\"name\":{\"$pending\":\"fake.s3.Bucket:assets.arn\"}}).region"},"port":{"$pending":"read:fake.s3.findBucket({\"name\":{\"$pending\":\"fake.s3.Bucket:assets.arn\"}}).port"},"tags":{"$pending":"read:fake.s3.findBucket({\"name\":{\"$pending\":\"fake.s3.Bucket:assets.arn\"}}).tags"}}}  (steier.js:7)
+      complete, outputs={"outputs":{},"deps":[]}
+== 104-read-typed-prop-type
+   expect: E_PROP_TYPE at line 5: the pending read's port is a number, and value takes a string. 
+      create  fake.s3.Bucket:assets props={"name":"assets"}  (steier.js:3)
+      E_PROP_TYPE at steier.js:5: fake.dns.Record.value takes a string, and it is given read:fake.s3.findBucket({"name":{"$pending":"fake.s3.Bucket:assets.arn"}}).port, a number known after apply
+        fix: pass a string
+== 105-read-no-such-field
+   expect: E_NO_SUCH_ATTR at line 5, with region as the nearest field: the pending read's result declares its fields. 
+      create  fake.s3.Bucket:assets props={"name":"assets"}  (steier.js:3)
+      E_NO_SUCH_ATTR at steier.js:5: read:fake.s3.findBucket({"name":{"$pending":"fake.s3.Bucket:assets.arn"}}) has no field regoin. It has arn, region, port, tags
+        fix: use region, the field nearest regoin
+== 106-read-known
+   expect: the read runs at plan and its known result flows into the two records, then E_NO_SUCH_ATTR at line 6: a field the result neither declares nor has, as while it is pending. 
+      create  fake.dns.Record:region props={"name":"region","value":"us-east-1"}  (steier.js:4)
+      create  fake.dns.Record:tag props={"name":"tag","value":"old"}  (steier.js:5)
+      E_NO_SUCH_ATTR at steier.js:6: fake.s3.findBucket has no field regoin. It has arn, region, port, tags
+        fix: use region, the field nearest regoin
+== 107-read-any
+   expect: three uses, then a plain cut at line 9. A field typed any and an untyped read's result fit a prop of any type, as the plan does not know their types. A member of an untyped result is a plain cut. 
+      create  p.a.Thing:t props={"name":"t"}  (steier.js:3)
+      create  p.a.Use:version props={"text":{"$pending":"read:p.a.find({\"id\":{\"$pending\":\"p.a.Thing:t.id\"}}).version"},"n":{"$pending":"read:p.a.find({\"id\":{\"$pending\":\"p.a.Thing:t.id\"}}).version"}}  (steier.js:6)
+      create  p.a.Use:raw props={"text":{"$pending":"read:p.a.raw({\"id\":{\"$pending\":\"p.a.Thing:t.id\"}})"},"n":{"$pending":"read:p.a.raw({\"id\":{\"$pending\":\"p.a.Thing:t.id\"}})"}}  (steier.js:7)
+      create  p.a.Use:name props={"text":{"$pending":"read:p.a.find({\"id\":{\"$pending\":\"p.a.Thing:t.id\"}}).name"}}  (steier.js:8)
+      PLAIN CUT at steier.js:9: .name of it (on read:p.a.raw({"id":{"$pending":"p.a.Thing:t.id"}}))
 == 11-secret-op
    expect: E_SECRET_OP at line 4. 
       E_SECRET_OP at steier.js:4: .length of it on a secret handle

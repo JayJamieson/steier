@@ -51,7 +51,7 @@ A provider can also come from a folder of a GitHub repository at a ref, or from 
     }
   },
   "reads": {
-    "note.count": {}
+    "note.count": { "result": { "type": "number" } }
   }
 }
 ```
@@ -59,6 +59,7 @@ A provider can also come from a folder of a GitHub repository at a ref, or from 
 - `name` matches `^[a-z][a-z0-9_]*$`. It is the first part of every type, read and resource key: `notes.note.Note`, `notes.note.Note:welcome`.
 - Type and read names have two parts, `<service>.<Name>`, because a program reaches them as `notes.note.Note(...)`.
 - Each field has a `type`: `string`, `number`, `boolean`, `list`, `map` or `object`, and so does an `of` or a member of `fields`. A prop, config key or read argument may also be `any`, which takes any JSON value, such as a policy given as text or as an object. An output cannot, because the planner reasons on an output's type. steier refuses a schema with any other type. A plan checks each prop a program gives against it and fails with `E_PROP_TYPE` when the value is known not to fit: a literal of another type, text joined around a value known only after apply, or an output whose own schema type is another. It checks each element of a list whose field has an `of`, and each member of an object whose field has `fields`, as far as the program gives them, and the message names the path, such as `tags[1]` or `config.port`. A member `fields` does not name is not checked. `map` and `object` both take a JSON object. A value known only after apply whose type the plan does not know, such as a read's result, fits any prop, and so does a secret handle, whose value no VM sees.
+- A read may declare its `result`, the type of what `read` returns, as an output's: a `type`, with `of` for a list and `fields` for an object, such as `{ "type": "object", "fields": { "name": { "type": "string" }, "tags": { "type": "list", "of": { "type": "string" } } } }`. Any part of it may be `any`. While a read waits on a value known only after apply, its result is pending, and the plan knows its type and each field's, as it knows an output's: a field the result does not declare is `E_NO_SUCH_ATTR`, and so is one a known result neither declares nor has, and a field of another type than a prop takes is `E_PROP_TYPE`. A result that does not fit its `result` fails the read with `E_READ`. `null` fits any type, as does a member left out, since a read may find nothing. A read without `result` may return anything, and the plan checks nothing of it until it is known.
 - `"transient": ["E_RATE_LIMITED", "E_BUSY"]`, at the top or on a type, lists the error codes a call may pass if it is tried again. A resource's `retry` option tries again only these, the provider's and its type's. List only errors a second try can fix, and throw them as the section on `driver.js` says.
 - `"stateful": true` on a type says its thing holds data that a delete loses, such as a database or a VM's disk. A plan that deletes one and creates one of the same type and props under another key, a rename without `renamedFrom`, fails with `E_RECREATE_AMBIGUOUS`.
 - A type may give `"timeouts": { "create": "30m", "update": "5m", "delete": "10m" }`, how long each operation may take, in whole numbers with units `h`, `m`, `s` or `ms`. A resource's `timeouts` option goes over it. Without either, a call has 20 minutes.
@@ -72,10 +73,10 @@ The flags on a field are:
 | `secretOk` | props, config | The field may hold a secret handle, alone or joined with text. Any other field refuses one (`E_SECRET_LEAK`). |
 | `required` | config, props | A type or read of an instance whose config lacks the field is `E_PROVIDER_NEEDS_CONFIG`. The instance's components work without it. A declaration that leaves out the prop, or gives it `undefined`, is `E_MISSING_PROP`. |
 | `writeOnly` | props | The platform takes the prop and never gives it back, as a password. An adoption takes the program's value for it, and `import` leaves it out. |
-| `echo` | outputs | The output equals the named string prop, so the planner knows it before apply. |
+| `echo` | outputs | The output equals the named prop, which has the output's type and is not `secret`. The planner knows the output before apply when the program gives the prop a value known at plan with no secret handle in it, such as a list of strings. |
 | `stable` | outputs | An update leaves the output unchanged, so it stays known while its resource updates. |
-| `of` | list outputs and props | The element's field, so a program can index a list that is not known yet, and a plan checks each element a program gives. |
-| `fields` | object outputs and props | The members, so a program can read a member of an object that is not known yet, and a plan checks each member a program gives. |
+| `of` | list outputs and props, a read's `result` | The element's field, so a program can index a list that is not known yet, and a plan checks each element a program gives. |
+| `fields` | object outputs and props, a read's `result` | The members, so a program can read a member of an object that is not known yet, and a plan checks each member a program gives. A member it does not list is `E_NO_SUCH_ATTR` when read from a pending value. |
 
 Outputs that are neither `echo` nor known from the state are pending until apply, and the planner treats them as described in `docs/how-it-works.md`.
 
@@ -92,7 +93,7 @@ export async function refresh({ type, key, tag, project, stage, prior }) {
 }
 export async function destroy({ type, key, tag, project, stage, prior }) {}
 export async function read({ type, project, stage, config, args }) {
-  return anyJSONValue
+  return anyJSONValue              // of the read's result type, when the schema declares one
 }
 async function importThing({ type, key, tag, project, stage, config, physical }) {
   return { physical, props, outputs }
