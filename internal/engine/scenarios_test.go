@@ -5,8 +5,10 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -45,7 +47,7 @@ func TestScenarios(t *testing.T) {
 		}
 		// live.json holds what the fake has that steier did not make, by
 		// physical ID, for adopt to find.
-		e.Open = openFake
+		e.Open = openScenario(openFake)
 		if b, err := os.ReadFile(filepath.Join(d, "live.json")); err == nil {
 			var live map[string]struct {
 				Type  string          `json:"type"`
@@ -54,13 +56,13 @@ func TestScenarios(t *testing.T) {
 			if err := json.Unmarshal(b, &live); err != nil {
 				t.Fatalf("%s: %v", d, err)
 			}
-			e.Open = func(string) (provider.Provider, error) {
+			e.Open = openScenario(func(string) (provider.Provider, error) {
 				f := fakeprovider.New()
 				for id, r := range live {
 					f.Add(id, r.Type, string(r.Props))
 				}
 				return f, nil
-			}
+			})
 		}
 		// stacks.json holds other stacks' outputs by "<path>@<stage>", for
 		// steier.outputs to read.
@@ -74,7 +76,7 @@ func TestScenarios(t *testing.T) {
 		}
 		proj, err := e.Load(ctx, d, "dev")
 		if err != nil {
-			fmt.Fprintf(&b, "== %s\n   LOAD ERROR %v\n", filepath.Base(d), err)
+			fmt.Fprintf(&b, "== %s\n   %s\n   LOAD ERROR %s %v\n", filepath.Base(d), expectLine(t, d), provider.Code(err), err)
 			continue
 		}
 		state, _ := os.ReadFile(filepath.Join(d, "state.json"))
@@ -111,6 +113,35 @@ func (f fileStacks) Outputs(ctx context.Context, path, stage string) (string, js
 	}
 	return s.Project, s.Outputs, nil
 }
+
+// openScenario opens a folder of the scenario that has a schema.json as a
+// provider with that schema, which plans and does nothing else, and any
+// other source with fake.
+func openScenario(fake Opener) Opener {
+	return func(dir string) (provider.Provider, error) {
+		b, err := os.ReadFile(filepath.Join(dir, SchemaFile))
+		if errors.Is(err, fs.ErrNotExist) {
+			return fake(dir)
+		}
+		if err != nil {
+			return nil, err
+		}
+		s, err := provider.ParseSchema(b)
+		if err != nil {
+			return nil, err
+		}
+		return schemaOnly{fakeprovider.New(), s}, nil
+	}
+}
+
+// schemaOnly is a provider with a folder's schema. The scenarios only
+// plan, so it needs nothing else.
+type schemaOnly struct {
+	provider.Provider
+	schema provider.Schema
+}
+
+func (s schemaOnly) Schema() provider.Schema { return s.schema }
 
 func expectLine(t *testing.T, dir string) string {
 	src, err := os.ReadFile(filepath.Join(dir, EntryFile))

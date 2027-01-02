@@ -21,7 +21,9 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing/fstest"
 	"time"
@@ -274,9 +276,24 @@ type Project struct {
 	// Digest hashes every file in the provider folders, so a saved plan
 	// goes stale when a provider changes.
 	Digest string
+	// Components are what each provider's components.js offers, by the
+	// provider's name. A provider without one is not in it.
+	Components map[string]Components
 	// names maps each steier.provider call, by where it is, to the name
 	// of the provider its source names in the stage.
 	names map[string]string
+	// mounts maps where each provider's component modules are in FS to
+	// how locations name them.
+	mounts map[string]string
+}
+
+// Components are what a provider's components.js offers a program.
+type Components struct {
+	// File is components.js as locations name it.
+	File string `json:"file"`
+	// Names are its exports, sorted. Each is a component, called on an
+	// instance of the provider.
+	Names []string `json:"names"`
 }
 
 // Opener loads the provider in a folder.
@@ -317,14 +334,15 @@ func (e *Engine) Load(ctx context.Context, dir, stage string) (*Project, error) 
 	if err != nil {
 		return nil, err
 	}
-	proj := &Project{Dir: dir, Stage: stage, FS: m, Providers: provider.NewRegistry(), names: map[string]string{}}
+	proj := &Project{Dir: dir, Stage: stage, FS: m, Providers: provider.NewRegistry(), Components: map[string]Components{}, names: map[string]string{}, mounts: map[string]string{}}
 	type loaded struct {
 		p      provider.Provider
 		dir    string
 		origin provider.Origin
 	}
 	opened := map[provider.Source]loaded{}
-	first := map[string]string{} // where each provider name was first loaded
+	first := map[string]string{}            // where each provider name was first loaded
+	sources := map[string]provider.Source{} // the source each name was loaded from
 	for _, c := range calls {
 		src, err := stageSource(c, stage)
 		if err != nil {
@@ -353,8 +371,19 @@ func (e *Engine) Load(ctx context.Context, dir, stage string) (*Project, error) 
 		}
 		if _, ok := first[name]; !ok {
 			first[name] = c.At
+			sources[name] = src
 		}
 		proj.names[c.At] = name
+	}
+	for _, name := range proj.Providers.Names() {
+		if err := e.loadComponents(ctx, proj, name, sources[name]); err != nil {
+			return nil, err
+		}
+	}
+	if len(proj.Components) > 0 {
+		entry := `import "./__components.js"; ` + string(m["__entry.js"].Data)
+		m["__entry.js"] = &fstest.MapFile{Data: []byte(entry)}
+		m["__components.js"] = &fstest.MapFile{Data: []byte(componentsModule(proj))}
 	}
 	if proj.Schema, err = json.Marshal(proj.Providers.Schemas()); err != nil {
 		return nil, err
@@ -396,15 +425,15 @@ func (e *Engine) rewriteAll(ctx context.Context, dir string) (fstest.MapFS, []ca
 	}
 	m := fstest.MapFS{}
 	var calls []call
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(dir, func(file string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if d.IsDir() {
-			if path != dir && (strings.HasPrefix(d.Name(), ".") || d.Name() == "out" || d.Name() == "node_modules") {
+			if file != dir && (strings.HasPrefix(d.Name(), ".") || d.Name() == "out" || d.Name() == "node_modules") {
 				return filepath.SkipDir
 			}
-			if _, err := os.Stat(filepath.Join(path, SchemaFile)); err == nil && path != dir {
+			if _, err := os.Stat(filepath.Join(file, SchemaFile)); err == nil && file != dir {
 				return filepath.SkipDir
 			}
 			return nil
@@ -412,15 +441,20 @@ func (e *Engine) rewriteAll(ctx context.Context, dir string) (fstest.MapFS, []ca
 		if !strings.HasSuffix(d.Name(), ".js") {
 			return nil
 		}
-		rel, _ := filepath.Rel(dir, path)
+		rel, _ := filepath.Rel(dir, file)
 		rel = filepath.ToSlash(rel)
-		b, err := os.ReadFile(path)
+		b, err := os.ReadFile(file)
 		if err != nil {
 			return err
 		}
 		res, err := e.Rewriter.Rewrite(ctx, string(b), rel)
 		if err != nil {
 			return err
+		}
+		for _, imp := range res.Imports {
+			if strings.HasPrefix(path.Join(path.Dir(rel), imp.Spec), componentMount) {
+				return provider.Errorf("E_IMPORT", "%s: %s is not a file of the project", imp.At, imp.Spec)
+			}
 		}
 		m[rel] = &fstest.MapFile{Data: []byte(res.Code)}
 		for _, p := range res.Providers {
@@ -449,6 +483,176 @@ func stageSource(c call, stage string) (provider.Source, error) {
 
 // SchemaFile marks a provider folder.
 const SchemaFile = "schema.json"
+
+// ComponentsFile is the module of a provider folder whose exports are the
+// provider's components.
+const ComponentsFile = "components.js"
+
+// componentMount is the folder of the plan sandbox's module FS that holds
+// each provider's component modules, under the provider's name. It is
+// hidden, so no program file is read into it.
+const componentMount = ".providers/"
+
+// loadComponents rewrites the provider's components.js and the modules it
+// imports, as program files are, into the project's FS under
+// componentMount. An import must name a module of the provider's folder,
+// and a steier.provider call is refused: a component uses the instances
+// its caller passes it.
+func (e *Engine) loadComponents(ctx context.Context, proj *Project, name string, src provider.Source) error {
+	dir := proj.Providers.Dir(name)
+	p, _ := proj.Providers.Lookup(name)
+	sc := p.Schema()
+	if _, err := os.Lstat(filepath.Join(dir, ComponentsFile)); errors.Is(err, fs.ErrNotExist) {
+		if sc.ComponentsOnly() {
+			return provider.Errorf("E_PROVIDER_LOAD", "provider %s from %s has no types, no reads and no %s: it offers nothing", name, src, ComponentsFile)
+		}
+		return nil
+	}
+	// The root keeps every read, through a symlink too, inside the folder.
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return provider.Errorf("E_PROVIDER_LOAD", "provider %s: %v", name, err)
+	}
+	defer root.Close()
+	shown := locationPrefix(src)
+	mount := componentMount + name + "/"
+	m := proj.FS.(fstest.MapFS)
+	files := map[string]rewrite.Result{}
+	queue := []string{ComponentsFile}
+	from := map[string]string{} // where each module was first imported
+	for len(queue) > 0 {
+		rel := queue[0]
+		queue = queue[1:]
+		if _, ok := files[rel]; ok {
+			continue
+		}
+		b, err := root.ReadFile(rel)
+		if err != nil {
+			if at, ok := from[rel]; ok {
+				return provider.Errorf("E_IMPORT", "%s: provider %s has no module %s", at, name, rel)
+			}
+			return provider.Errorf("E_PROVIDER_LOAD", "provider %s: %v", name, err)
+		}
+		res, err := e.Rewriter.Rewrite(ctx, string(b), shown+rel)
+		if err != nil {
+			return err
+		}
+		if len(res.Providers) > 0 {
+			return provider.Errorf("E_PROVIDER_SOURCE", "%s: a provider's components load no provider. Pass the instances a component uses in its arguments", res.Providers[0].At)
+		}
+		for _, imp := range res.Imports {
+			next, err := confine(rel, imp)
+			if err != nil {
+				return err
+			}
+			if _, ok := from[next]; !ok {
+				from[next] = imp.At
+			}
+			queue = append(queue, next)
+		}
+		files[rel] = res
+		m[mount+rel] = &fstest.MapFile{Data: []byte(res.Code)}
+	}
+	file := shown + ComponentsFile
+	services := map[string]string{}
+	for t := range sc.Types {
+		svc, _, _ := strings.Cut(t, ".")
+		services[svc] = name + "." + t
+	}
+	for r := range sc.Reads {
+		svc, _, _ := strings.Cut(r, ".")
+		services[svc] = name + "." + r
+	}
+	names := exportNames(files, ComponentsFile, map[string]bool{})
+	for _, n := range names {
+		switch {
+		case n == "default":
+			return provider.Errorf("E_PROVIDER_LOAD", "%s: a component is called by its name, so export it by one, such as export function StaticSite(id, args, self), not as the default", file)
+		case n == "then":
+			return provider.Errorf("E_PROVIDER_LOAD", "%s: a component cannot be named then, which would make every instance of %s look like a promise", file, name)
+		case services[n] != "":
+			return provider.Errorf("E_PROVIDER_LOAD", "%s: the component %s.%s has the name of a service of %s, as in %s. Give one of them another name", file, name, n, name, services[n])
+		}
+	}
+	proj.Components[name] = Components{File: file, Names: names}
+	proj.mounts[mount] = shown
+	return nil
+}
+
+// confine returns the module of the provider's folder that the import in
+// the module rel names. It must be a path starting with ./ or ../ that
+// stays inside the folder, named in a static import.
+func confine(rel string, imp rewrite.Import) (string, error) {
+	if imp.Dynamic {
+		return "", provider.Errorf("E_IMPORT", "%s: a component imports its modules with import declarations, not import()", imp.At)
+	}
+	if !strings.HasPrefix(imp.Spec, "./") && !strings.HasPrefix(imp.Spec, "../") {
+		return "", provider.Errorf("E_IMPORT", "%s: %s is not a module of the provider's folder. A component imports only the folder's own modules, by a path starting with ./ or ../", imp.At, imp.Spec)
+	}
+	next := path.Join(path.Dir(rel), imp.Spec)
+	if !fs.ValidPath(next) || strings.Contains(imp.Spec, "\\") {
+		return "", provider.Errorf("E_IMPORT", "%s: %s is outside the provider's folder. A component imports only the folder's own modules", imp.At, imp.Spec)
+	}
+	return next, nil
+}
+
+// exportNames returns what the module rel exports, with what it
+// re-exports with export * from, which leaves out a default, sorted.
+func exportNames(files map[string]rewrite.Result, rel string, seen map[string]bool) []string {
+	if seen[rel] {
+		return nil
+	}
+	seen[rel] = true
+	res := files[rel]
+	set := map[string]bool{}
+	for _, n := range res.Exports {
+		set[n] = true
+	}
+	for _, spec := range res.ExportAll {
+		for _, n := range exportNames(files, path.Join(path.Dir(rel), spec), seen) {
+			if n != "default" {
+				set[n] = true
+			}
+		}
+	}
+	out := make([]string, 0, len(set))
+	for n := range set {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// locationPrefix is how locations name the provider folder of src: a
+// folder of the project by its path from the project, and any other by its
+// source, so a component's file reads the same on every machine.
+func locationPrefix(src provider.Source) string {
+	s := src.String()
+	if src.Kind == provider.Local && src.Dir == "." {
+		return ""
+	}
+	return strings.TrimPrefix(s, "./") + "/"
+}
+
+// componentsModule registers each provider's components with the prelude.
+// The entry imports it before the program, so the components are in
+// place when the program runs.
+func componentsModule(proj *Project) string {
+	var b strings.Builder
+	names := make([]string, 0, len(proj.Components))
+	for n := range proj.Components {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for i, n := range names {
+		fmt.Fprintf(&b, "import * as c%d from %q;\n", i, "./"+componentMount+n+"/"+ComponentsFile)
+	}
+	for i, n := range names {
+		file, _ := json.Marshal(proj.Components[n].File)
+		fmt.Fprintf(&b, "__steierComponents(%q, c%d, %s);\n", n, i, file)
+	}
+	return b.String()
+}
 
 // digest covers each provider's origin, pin included, and the files of its
 // folder, so a saved plan goes stale when either changes.
@@ -509,6 +713,7 @@ func (e *Engine) runPass(ctx context.Context, proj *Project, assume map[string]b
 	used := map[Use]bool{}
 	stage, _ := json.Marshal(proj.Stage)
 	names, _ := json.Marshal(proj.names)
+	mounts, _ := json.Marshal(proj.mounts)
 	install := sandbox.InstallerFunc(func(h sandbox.Host) error {
 		vm := h.VM()
 		g := vm.Global()
@@ -554,7 +759,7 @@ func (e *Engine) runPass(ctx context.Context, proj *Project, assume map[string]b
 				return err
 			}
 		}
-		for name, v := range map[string]string{"__ASSUME": string(aj), "__STATE": string(state), "__SCHEMA": string(proj.Schema), "__READS": string(rj), "__ASSETS": string(asj), "__IMPORTS": string(ij), "__STACKS": string(sj), "__STAGE": string(stage), "__PROVIDER_NAMES": string(names)} {
+		for name, v := range map[string]string{"__ASSUME": string(aj), "__STATE": string(state), "__SCHEMA": string(proj.Schema), "__READS": string(rj), "__ASSETS": string(asj), "__IMPORTS": string(ij), "__STACKS": string(sj), "__STAGE": string(stage), "__PROVIDER_NAMES": string(names), "__MOUNTS": string(mounts)} {
 			if err := g.Set(ctx, name, v); err != nil {
 				return err
 			}
