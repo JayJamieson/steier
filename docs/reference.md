@@ -97,48 +97,71 @@ slicer.vm.File("env", { vm: web.hostname, path: "/etc/app.env", content: `DB=${c
 - An output that holds a secret handle is not passed to another stack: reading it is `E_SECRET_OUTPUT`. Set the secret in the reading stack too, with `steier secret set`, and use `steier.secret`. The other outputs of that stack read as usual.
 - Nothing else coordinates stacks. A consumer sees a changed output as ordinary changes at its next plan. Applying stacks in order, and never two at once, is CI's job.
 
-## Rules the planner enforces
+## Errors
 
-| Code | Meaning |
-| --- | --- |
-| `E_UNKNOWN_PROVIDER` | `steier.provider` was reached in a way the loader could not see. Call it directly, with its source written out. |
-| `E_PROVIDER_SOURCE` | A source that is not a literal, a conditional on `steier.stage` between sources or a top-level `const` bound to one, or that is none of the forms. Or a `steier.provider` call in a provider's components, which load none. |
-| `E_PROVIDER_LOAD` | A source names no provider steier can use: no folder with `schema.json` at the path, in the repository or in the archive, no `driver.js` for its types and reads, nothing offered at all, or a `components.js` export that is not a function, is the default, or has the name of a service of the provider's types. |
-| `E_PROVIDER_NO_CONFIG` | Config for a provider with only components. Call `steier.provider` with its source alone. |
-| `E_PROVIDER_NEEDS_CONFIG` | A type or read of an instance whose config lacks a field the schema marks `required`. Give the instance the config `steier schema <provider>` lists. |
-| `E_IMPORT` | An import in a provider's components that is not a module of its folder, by a path starting with `./` or `../`, or is an `import()`. Or an import in the program of a module in a provider folder. |
-| `E_PROVIDER_UNLOCKED` | A remote source with no pin in `steier.lock`. Run `steier lock`. |
-| `E_PROVIDER_VERSION_CONFLICT` | One stage names two sources that give one provider name. Name one source for it everywhere. |
-| `E_PROVIDER_FETCH` | `steier lock` or a fetch of a pin failed: the host, the ref, or an archive steier refuses. |
-| `E_LOCK_MISMATCH` | A fetched or cached folder does not have the digest its pin holds. |
-| `E_UNKNOWN_TYPE` | The provider has no such type, read or component. |
-| `E_UNKNOWN_PROP` | The type has no such prop, or the provider no such config key. |
-| `E_NO_SUCH_ATTR` | The type has no such output. |
-| `E_ID_DERIVED` | A resource's or component's ID is built from a resource output. |
-| `E_DUPLICATE_KEY` | Two resources share a key. |
-| `E_OPTION` | A resource's options name an option there is not, or give one in another form. `steier.outputs` without its stage, or with a path or stage not in its form. |
-| `E_RENAME` | A `renamedFrom` cannot move its row: both keys have one, the old key is still declared, or two resources name it. |
-| `E_RECREATE_AMBIGUOUS` | A plan deletes a resource of a type its schema marks `stateful`, such as a VM, while it creates one of the same type and props under another key. Add `renamedFrom`, or apply the delete and the create apart. |
-| `E_PROTECTED` | A plan, destroy or `stage rm` would delete or replace a protected resource. |
-| `E_ADOPT` | An `adopt` names a physical ID another row of the stage already has. Use `renamedFrom` instead. |
-| `E_NO_IMPORT` | An `adopt` of a type its provider cannot import. |
-| `E_SECRET_LEAK` | A secret handle reached a prop or config key that is not `secret` or `secretOk`. |
-| `E_SECRET_LITERAL` | A `secret` prop or config key got a literal instead of a handle. |
-| `E_SECRET_OP` | A secret handle was used in an operation other than joining text. |
-| `E_SECRET_BRANCH` | The program branched on a secret handle. |
-| `E_NONDETERMINISTIC` | The program read the clock or `Math.random`. A fixed `new Date(...)` is fine. |
-| `E_STACK_GONE` | `steier.outputs` names a project or stage that is not there, or has nothing deployed. Apply it first. |
-| `E_OUTPUT_MISSING` | `steier.outputs` has no output of the name read. |
-| `E_STACK_CYCLE` | Two stacks read each other's outputs, or a stack reads its own stage. Move what they share into a third. |
-| `E_HAS_CONSUMERS` | A plan drops an output another stack uses, or a destroy or `stage rm` meets a stack another reads. Change that stack first. |
-| `E_SECRET_OUTPUT` | Another stack's output holds a secret handle. Set the secret in this stack and use `steier.secret`. |
-| `E_ASSET_MISSING` | `steier.asset` names a file that does not exist in the project. |
-| `E_PROGRAM` | The program wrote to a resource's outputs, called `steier.provider` indirectly, or called a component with other than a string ID and one object of arguments. |
-| `E_TIMEOUT` | At apply: a create, update or delete ran past its timeout. Apply again, or raise `timeouts`. |
-| `E_PLAN_STALE` | `apply --plan`: the program, a provider, a provider's pin, the state or another stack's output the plan used changed since the plan. |
-| `E_SECRET_ROTATED` | `apply --plan`: a secret the plan's props take changed value since the plan. Plan again: the plan shows what takes it as an update. |
-| `E_STATE_CONFLICT` | Another run wrote the stage's state since this run read it, and changed more than `consumers` or `lease.abort` (see "Writers without the lock" in `docs/stores.md`). |
-| `E_LOCK_LOST` | Another run took over this run's lease on a shared store, or the lease expired before this run could renew it. The run stops, and the next apply adopts the change in flight by its tag. |
+Every error steier reports is `{ code, at, message, fix }`. `at` is the file and line of the program, where there is one, and `fix` is the next step: the command to run or the change to make. `plan --json` and `apply --json` list them as `diagnostics`, and a terminal prints the fix under the message. A fix below names the stage the command ran for as `<stage>`. A site that knows a better fix, such as the name nearest a misspelt one, or the ID to adopt that a provider gives, says it in place of the one here.
+
+| Code | When | Fix |
+| --- | --- | --- |
+| `E_PROGRAM` | The program threw, wrote to a resource's outputs, called `steier.provider` indirectly, or called a component with other than a string ID and one object of arguments. | fix the line the error names |
+| `E_NONDETERMINISTIC` | The program read the clock or `Math.random`. A fixed `new Date(...)` is fine. | take times and random values from a resource or a read, or write them out |
+| `E_IMPORT` | An import in a provider's components that is not a module of its folder, by a path starting with `./` or `../`, or is an `import()`. Or an import in the program of a module in a provider folder. | import a module of the same folder by a path starting with ./ or ../, and call a provider's components on an instance of it |
+| `E_UNKNOWN_PROVIDER` | `steier.provider` was reached in a way the loader could not see, or a row's provider is neither named nor recorded. | call steier.provider directly, with its source written out |
+| `E_PROVIDER_SOURCE` | A source that is not a literal, a conditional on `steier.stage` between sources or a top-level `const` bound to one, or that is none of the forms. Or a `steier.provider` call in a provider's components, which load none. | write the source in the call, such as steier.provider("./providers/slicer"), and pass a component the instances it uses |
+| `E_PROVIDER_LOAD` | A source names no provider steier can use: no folder with `schema.json` at the path, in the repository or in the archive, no `driver.js` for its types and reads, nothing offered at all, or a `components.js` export that is not a function, is the default, or has the name of a service of the provider's types. | point the source at a folder with schema.json, from the directory of the file that names it |
+| `E_PROVIDER_NO_CONFIG` | Config for a provider with only components. | call steier.provider with its source alone |
+| `E_PROVIDER_NEEDS_CONFIG` | A type or read of an instance whose config lacks a field the schema marks `required`. | give steier.provider the config steier schema `<provider>` lists |
+| `E_PROVIDER_UNLOCKED` | A remote source with no pin in `steier.lock`. | run steier lock, and commit steier.lock |
+| `E_PROVIDER_VERSION_CONFLICT` | One stage names two sources that give one provider name. | name one source for the provider everywhere, or a conditional on steier.stage between them |
+| `E_PROVIDER_FETCH` | `steier lock` or a fetch of a pin failed: the host, the ref, or an archive steier refuses. | check the source and the network, set GITHUB_TOKEN for a private repository, and run the command again |
+| `E_LOCK_MISMATCH` | A fetched or cached folder does not have the digest its pin holds. | run steier lock --update if the source moved on purpose, and commit steier.lock |
+| `E_UNKNOWN_TYPE` | The provider has no such type, read or component. | call a type as instance.`<service>`.`<Type>`(...); steier schema lists them |
+| `E_UNKNOWN_PROP` | The type has no such prop, or the provider no such config key. | use one of the names the message lists |
+| `E_NO_SUCH_ATTR` | The type has no such output. | read one of the outputs the message lists |
+| `E_ID_DERIVED` | A resource's or component's ID is built from a resource output. | key the resource by a literal, an index or a value known at plan |
+| `E_DUPLICATE_KEY` | Two resources share a key. | give one of them another ID, or put one in a steier.component |
+| `E_OPTION` | A resource's options name an option there is not, or give one in another form. `steier.outputs` without its stage, or with a path or stage not in its form. | write the option in the form the reference shows |
+| `E_ASSET_MISSING` | `steier.asset` names a file that does not exist in the project. | fix the path, from the project's directory |
+| `E_RENAME` | A `renamedFrom` cannot move its row: both keys have one, the old key is still declared, or two resources name it. | name the old key in one renamedFrom, and stop declaring it |
+| `E_RECREATE_AMBIGUOUS` | A plan deletes a resource of a type its schema marks `stateful`, such as a VM, while it creates one of the same type and props under another key. | add renamedFrom with the old key to keep it, or apply the delete and the create apart |
+| `E_PROTECTED` | A plan, destroy or `stage rm` would delete or replace a protected resource. | take protect off in a deploy of its own, then make the change |
+| `E_ADOPT` | An `adopt` names a physical ID another row of the stage already has. | use renamedFrom with that row's key to give it a new one |
+| `E_NO_IMPORT` | An `adopt` of a type its provider cannot import. | take adopt off, and let apply create the resource |
+| `E_NOT_FOUND` | A provider found no such thing: an `adopt` of a physical ID nothing has, or a read of something missing. | check the ID or the read's arguments against what is live |
+| `E_SECRET_LEAK` | A secret handle reached a prop or config key that is not `secret` or `secretOk`. | pass the handle only to a prop the schema marks secret or secretOk |
+| `E_SECRET_LITERAL` | A `secret` prop or config key got a literal instead of a handle. | pass steier.secret(name), and set the value with steier secret set name --stage `<stage>` |
+| `E_SECRET_OP` | A secret handle was used in an operation other than joining text. | pass the handle through unchanged, or join it into a template |
+| `E_SECRET_BRANCH` | The program branched on a secret handle. | branch on something known at plan, not a secret |
+| `E_SECRET_MISSING` | A secret the program or config names has no value. | ask for its value, and set it with steier secret set, or the variable the message names. Never invent a value |
+| `E_SECRET_ROTATED` | `apply --plan`: a secret the plan's props take changed value since the plan. | plan again: the plan shows what takes the secret as an update |
+| `E_STACK_GONE` | `steier.outputs` names a project or stage that is not there, or has nothing deployed. | apply that stack first, or fix the path or stage |
+| `E_OUTPUT_MISSING` | `steier.outputs` has no output of the name read. | read one of the outputs the message lists, or export it from that stack and apply it |
+| `E_STACK_CYCLE` | Two stacks read each other's outputs, or a stack reads its own stage. | move what they share into a third stack |
+| `E_HAS_CONSUMERS` | A plan drops an output another stack uses, or a destroy or `stage rm` meets a stack another reads. | change the stacks the message names to stop reading it, and apply them first |
+| `E_SECRET_OUTPUT` | Another stack's output holds a secret handle. | set the secret in this stack with steier secret set, and use steier.secret |
+| `E_PLAN_STALE` | `apply --plan`: the program, a provider, a provider's pin, the state or another stack's output the plan used changed since the plan. | plan again, and apply the new plan |
+| `E_OWNED` | At apply: a create found a thing of its name that this stack did not make, or an update found its thing's name on another resource's. | adopt it with the ID in the message, or change the ID |
+| `E_RESOURCE_GONE` | At apply: an update found its thing gone. | run steier refresh --write --stage `<stage>`, then plan again |
+| `E_TIMEOUT` | At apply: a create, update or delete ran past its timeout. | apply again to pick up what it started, or raise the timeouts option |
+| `E_READ` | A read, or a read of another stack's state, failed with no code of its own. | the message says what failed; fix it and plan again |
+| `E_NO_PROJECT` | The directory has no `steier.json`. | run steier init, or pass --dir with the project's directory |
+| `E_STAGE_UNKNOWN` | A `--stage` the project does not have. | run steier stage new `<stage>`, or pass a stage steier stage ls lists |
+| `E_STAGE_NOT_EMPTY` | `stage rm` of a stage that holds resources. | run steier destroy --stage `<stage>` first; --force forgets them on purpose and deletes nothing |
+| `E_LOCKED` | Another run holds the stage lock. | wait for it to finish, or run steier abort --stage `<stage>` |
+| `E_STATE_CONFLICT` | Another run wrote the stage's state since this run read it, and changed more than `consumers` or `lease.abort`. | run the command again, once the other run has finished |
+| `E_LOCK_LOST` | Another run took over this run's lease on a shared store, or the lease expired before this run could renew it. | run apply again: it adopts the change in flight by its tag |
+| `E_PATH` | A provider named a file outside the project. | give a path inside the project's directory |
+| `E_HTTP` | A provider's request could not be sent: a refused connection, a timeout or a bad URL. | check the provider's config, such as its url, and that the service is up |
+| `E_FS` | A provider could not read a file of the project. | check the path and the file's permissions |
+| `E_FAILED` | An error steier has no code for yet, such as a file it cannot read. | the message says what failed; fix that and run the command again |
+
+The Slicer provider's own codes, besides steier's `E_NOT_FOUND`, `E_OWNED` and `E_RESOURCE_GONE`:
+
+| Code | When | Fix |
+| --- | --- | --- |
+| `E_SLICER_CONFIG` | The Slicer provider's config lacks `url`, or `group` when the daemon has more than one host group. | give steier.provider the url of the daemon, and a group the message lists |
+| `E_SLICER_API` | The Slicer daemon answered with an error, such as 401 for a wrong token. | check the daemon and the token, set with steier secret set slicer_token --stage `<stage>` |
+| `E_EXEC_FAILED` | A `slicer.vm.Exec` command exited with a status other than 0. | fix the command, or set allowFailure: true |
 
 ## Providers
 
