@@ -96,7 +96,7 @@ func TestConsumerRecordsDoNotStopTheProducer(t *testing.T) {
 	if err := stage.UpdateConsumers(ctx, true, add); err != nil {
 		t.Fatal(err)
 	}
-	if err := run.Record(ctx, "a", &Row{}, "providers/x"); err != nil {
+	if err := run.Record(ctx, "a", &Row{}, provider.LocalOrigin("providers/x")); err != nil {
 		t.Fatalf("the producer's run after a consumer recorded itself: %v", err)
 	}
 	again, _ := stage.Load(ctx)
@@ -110,7 +110,7 @@ func TestConsumerRecordsDoNotStopTheProducer(t *testing.T) {
 	if err := again.Drop(ctx, "a"); err != nil {
 		t.Fatal(err)
 	}
-	if err := run.Record(ctx, "b", &Row{}, "providers/x"); !errors.Is(err, ErrConflict) {
+	if err := run.Record(ctx, "b", &Row{}, provider.LocalOrigin("providers/x")); !errors.Is(err, ErrConflict) {
 		t.Errorf("a write over another run's row = %v, want a conflict", err)
 	}
 

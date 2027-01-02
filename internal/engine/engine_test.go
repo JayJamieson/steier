@@ -207,3 +207,27 @@ steier.provider(src).dns.Record("r", { name: "r", value: "1" })
 		t.Errorf("a remote source with no pin = %v", err)
 	}
 }
+
+func TestTwoVersionsOfAProviderConflict(t *testing.T) {
+	leakcheck.Check(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	rw, err := rewrite.New(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rw.Close()
+	e := &Engine{Rewriter: rw, Open: openFake}
+	// Both folders hold a provider named fake. One stage may name either,
+	// but not both.
+	_ = os.WriteFile(filepath.Join(dir, "steier.js"), []byte(`steier.provider("./fake-a")
+steier.provider(steier.stage === "prod" ? "./fake-a" : "./fake-b")
+`), 0o644)
+	if _, err := e.Load(ctx, dir, "prod"); err != nil {
+		t.Errorf("one version in prod = %v", err)
+	}
+	_, err = e.Load(ctx, dir, "dev")
+	if provider.Code(err) != "E_PROVIDER_VERSION_CONFLICT" || !strings.Contains(err.Error(), "steier.js:2:1") || !strings.Contains(err.Error(), "./fake-a and ./fake-b") {
+		t.Errorf("two versions in dev = %v", err)
+	}
+}

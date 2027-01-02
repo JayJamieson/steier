@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -608,13 +607,9 @@ func (r *Runner) applyOne(ctx context.Context, d engine.Decl) (adopted bool, err
 // record stores the row for d: props and outputs as applied or adopted,
 // and the options it keeps.
 func (r *Runner) record(ctx context.Context, d engine.Decl, props, outputs json.RawMessage, physical string) error {
-	dir := r.Providers.Dir(d.Provider)
-	if rel, err := filepath.Rel(r.Engine.Env.Dir, dir); err == nil {
-		dir = filepath.ToSlash(rel)
-	}
 	row := &state.Row{Type: d.Type, Provider: d.Provider, Config: d.Config, Props: props, Outputs: outputs, Deps: d.Deps, Physical: physical,
 		Protect: d.Options.Protect, Retain: d.Options.Retain, Timeouts: d.Options.Timeouts, Attempts: d.Options.Retry.Attempts}
-	return r.State.Record(ctx, d.Key, row, dir)
+	return r.State.Record(ctx, d.Key, row, r.Providers.Origin(d.Provider))
 }
 
 // leave carries out what leaving planned, in order, until one fails or the

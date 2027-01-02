@@ -74,10 +74,11 @@ type State struct {
 	Version     int             `json:"version"`
 	LastGen     int64           `json:"lastGen"`
 	Rows        map[string]*Row `json:"rows"`
-	// Providers maps each provider's name to the folder it was loaded from,
-	// relative to the project, so refresh, destroy and the deletion of rows
-	// the program dropped can load it without the program.
-	Providers map[string]string `json:"providers,omitempty"`
+	// Providers maps each provider's name to where it was loaded from: a
+	// folder of the project, or a remote source and its pin. Refresh,
+	// destroy and the deletion of rows the program dropped load it from
+	// there without the program.
+	Providers map[string]provider.Origin `json:"providers,omitempty"`
 	// Outputs are the program's exports as of its last converged apply,
 	// for other stacks to read. nil means nothing is deployed: never
 	// applied, or destroyed.
@@ -97,7 +98,7 @@ type State struct {
 }
 
 func loadState(ctx context.Context, store Store) (*State, error) {
-	s := &State{store: store, Version: Version, Rows: map[string]*Row{}, Providers: map[string]string{}}
+	s := &State{store: store, Version: Version, Rows: map[string]*Row{}, Providers: map[string]provider.Origin{}}
 	b, version, err := store.Read(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("reading the state: %w", err)
@@ -116,7 +117,7 @@ func loadState(ctx context.Context, store Store) (*State, error) {
 		s.Rows = map[string]*Row{}
 	}
 	if s.Providers == nil {
-		s.Providers = map[string]string{}
+		s.Providers = map[string]provider.Origin{}
 	}
 	return s, nil
 }
@@ -171,12 +172,12 @@ func (s *State) Snapshot() map[string]*Row {
 }
 
 // Record stores r as the row just applied for key, by the provider loaded
-// from providerDir. It keeps the prior row's Gen, or takes a new one when
-// key has no row, and notes each dependency's current Gen.
-func (s *State) Record(ctx context.Context, key string, r *Row, providerDir string) error {
+// from origin. It keeps the prior row's Gen, or takes a new one when key
+// has no row, and notes each dependency's current Gen.
+func (s *State) Record(ctx context.Context, key string, r *Row, origin provider.Origin) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.Providers[r.Provider] = providerDir
+	s.Providers[r.Provider] = origin
 	if prior := s.Rows[key]; prior != nil {
 		r.Gen = prior.Gen
 	} else {
@@ -252,15 +253,11 @@ func (s *State) clear(ctx context.Context) error {
 	return s.saveLocked(ctx)
 }
 
-// ProviderDirs returns each recorded provider's folder, by name.
-func (s *State) ProviderDirs() map[string]string {
+// ProviderOrigins returns where each recorded provider came from, by name.
+func (s *State) ProviderOrigins() map[string]provider.Origin {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make(map[string]string, len(s.Providers))
-	for k, v := range s.Providers {
-		out[k] = v
-	}
-	return out
+	return maps.Clone(s.Providers)
 }
 
 // JSON returns the rows as the planner reads them.

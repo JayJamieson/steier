@@ -68,7 +68,7 @@ func TestForeignWritesMerge(t *testing.T) {
 			for _, edit := range tc.edits {
 				edit(t, b, store)
 			}
-			err = sa.Record(ctx, "a", &Row{}, "providers/x")
+			err = sa.Record(ctx, "a", &Row{}, provider.LocalOrigin("providers/x"))
 			if tc.code != "" {
 				if provider.Code(err) != tc.code {
 					t.Fatalf("the save = %v, want %s", err, tc.code)
@@ -185,13 +185,13 @@ func TestDeletedStateConflicts(t *testing.T) {
 	ctx := context.Background()
 	local := &memStore{}
 	st, _ := loadState(ctx, local)
-	if err := st.Record(ctx, "a", &Row{}, "providers/x"); err != nil {
+	if err := st.Record(ctx, "a", &Row{}, provider.LocalOrigin("providers/x")); err != nil {
 		t.Fatal(err)
 	}
 	local.mu.Lock()
 	local.data, local.version = nil, local.version+"+"
 	local.mu.Unlock()
-	if err := st.Record(ctx, "b", &Row{}, "providers/x"); provider.Code(err) != "E_STATE_CONFLICT" {
+	if err := st.Record(ctx, "b", &Row{}, provider.LocalOrigin("providers/x")); provider.Code(err) != "E_STATE_CONFLICT" {
 		t.Errorf("a save over a deleted state = %v", err)
 	}
 
@@ -205,7 +205,7 @@ func TestDeletedStateConflicts(t *testing.T) {
 	store.mu.Lock()
 	store.data, store.version = nil, store.version+"+"
 	store.mu.Unlock()
-	if err := sa.Record(ctx, "a", &Row{}, "providers/x"); provider.Code(err) != "E_LOCK_LOST" {
+	if err := sa.Record(ctx, "a", &Row{}, provider.LocalOrigin("providers/x")); provider.Code(err) != "E_LOCK_LOST" {
 		t.Errorf("a save of a lease holder over a deleted state = %v", err)
 	}
 }
