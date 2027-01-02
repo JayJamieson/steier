@@ -58,6 +58,15 @@ A source is a folder of the project, or a remote one that `steier lock` pinned (
                                                 caches it, reruns; each output read is plain data and a pin
 ```
 
+A boolean cut names its question, `{ value, ask, operand }`, such as `{ value: "…web.ip", ask: "eq", operand: "x" }`. Plan runs a preview for each answer, breadth first, and passes the answers so far to the prelude as assumptions:
+
+```text
+ assume [{ key, question, answer }]   → a decision asking the same question takes the answer
+                                      → one an answer settles is answered: eq x "prod" = true makes truthy x true
+                                        and eq x "dev" false; truthy x = false makes x "" (a number 0, a read null)
+ each preview that cuts again         → one more combination; a fifth is a PLAIN CUT, with no previews
+```
+
 A cut is a Go host function that panics. ajar poisons that pass's sandbox, so no `try`/`catch` in the program can swallow it.
 
 ## apply is a loop over the same program

@@ -30,13 +30,8 @@ func compact(b json.RawMessage) string {
 }
 
 func writeView(w io.Writer, v *apply.View, indent string) {
-	keys := make([]string, 0, len(v.Assume))
-	for k := range v.Assume {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		fmt.Fprintf(w, "%spreview assuming %s = %v\n", indent, k, v.Assume[k])
+	for _, a := range v.Assume {
+		fmt.Fprintf(w, "%spreview assuming %s = %v\n", indent, a.Key, a.Answer)
 	}
 	if v.Error != "" {
 		fmt.Fprintf(w, "%serror: %s\n", indent, v.Error)

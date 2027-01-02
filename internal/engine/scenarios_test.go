@@ -81,7 +81,7 @@ func TestScenarios(t *testing.T) {
 		}
 		state, _ := os.ReadFile(filepath.Join(d, "state.json"))
 		fmt.Fprintf(&b, "== %s\n   %s\n", filepath.Base(d), expectLine(t, d))
-		writePlan(&b, e.Plan(ctx, proj, state, NewLookups(), nil), "")
+		writePlan(&b, e.Plan(ctx, proj, state, NewLookups()), "")
 	}
 	golden := filepath.Join(scenarioDir, "golden.txt")
 	if *update {
@@ -159,11 +159,10 @@ func expectLine(t *testing.T, dir string) string {
 
 func writePlan(b *strings.Builder, pl *Plan, indent string) {
 	if len(pl.Assume) > 0 {
-		keys := make([]string, 0, len(pl.Assume))
-		for k, v := range pl.Assume {
-			keys = append(keys, fmt.Sprintf("%s=%v", k, v))
+		var keys []string
+		for _, a := range pl.Assume {
+			keys = append(keys, fmt.Sprintf("%s=%v", a.Key, a.Answer))
 		}
-		sort.Strings(keys)
 		fmt.Fprintf(b, "%s  preview assuming %s\n", indent, strings.Join(keys, " "))
 	}
 	p := pl.Pass
