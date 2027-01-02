@@ -4,7 +4,9 @@ package provider
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestTextResolvesHandlesOnlyInGo(t *testing.T) {
@@ -70,5 +72,37 @@ func TestEnvLocalStaysInsideTheProject(t *testing.T) {
 	}
 	if tag := (Env{Project: "lab", Stage: "dev"}).Tag("slicer.vm.VM:web"); tag != "steier=lab/dev/slicer.vm.VM:web" {
 		t.Errorf("Tag = %q", tag)
+	}
+}
+
+func TestDurations(t *testing.T) {
+	for s, want := range map[string]time.Duration{"30m": 30 * time.Minute, "1h30m": 90 * time.Minute, "1500ms": 1500 * time.Millisecond, "2h0m5s": 2*time.Hour + 5*time.Second} {
+		if d, err := ParseDuration(s); err != nil || d != want {
+			t.Errorf("ParseDuration(%q) = %v, %v", s, d, err)
+		}
+	}
+	for _, s := range []string{"", "30", "1.5h", "-5m", "0s", "10us", "5d", " 5m", "5 m"} {
+		if _, err := ParseDuration(s); err == nil {
+			t.Errorf("ParseDuration(%q) passed", s)
+		}
+	}
+}
+
+func TestSchemaTimeouts(t *testing.T) {
+	in := `{"name":"fake","types":{"a.B":{"props":{},"outputs":{},"timeouts":{"create":"30m","delete":"1h"}}}}`
+	s, err := ParseSchema([]byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Types["a.B"].Timeouts; got.Create != "30m" || got.Delete != "1h" || got.For("update") != "" {
+		t.Errorf("timeouts = %+v", got)
+	}
+	bad := `{"name":"fake","types":{"a.B":{"props":{},"outputs":{},"timeouts":{"create":"forever"}}}}`
+	if _, err := ParseSchema([]byte(bad)); err == nil || !strings.Contains(err.Error(), "a.B timeouts create") {
+		t.Errorf("a bad timeout passed Check: %v", err)
+	}
+	unknown := `{"name":"fake","types":{"a.B":{"props":{},"outputs":{},"timeouts":{"read":"1m"}}}}`
+	if _, err := ParseSchema([]byte(unknown)); err == nil {
+		t.Error("a timeout for an operation there is not passed")
 	}
 }
