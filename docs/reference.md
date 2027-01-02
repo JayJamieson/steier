@@ -63,7 +63,7 @@ An output is **known** when the state has it and the resource is unchanged, and 
 
 Anything else on a pending value ends the current pass at that line, a **cut**:
 
-- A decision (`if`, `? :`, `&&`, `||`, `===`, `<`, `list.includes(x)` of a list of known values, and so on) is a **boolean cut**. `plan` previews each answer.
+- A decision (`if`, `? :`, `&&`, `||`, `===`, `<`, `list.includes(x)` of a list of known values, and so on) is a **boolean cut**. `plan` previews each answer. `startsWith`, `endsWith` and `includes` of text known only after apply, with known text as the argument, ask a question as `===` does: the call cuts nothing, a decision on its answer is a boolean cut, and any other use of the answer, such as `String(answer)`, is a plain cut there.
 - Any other use (`.slice()`, arithmetic, `Math.max`, a loop, a spread of a list, `indexOf`) is a **plain cut**. `plan` shows what comes before it. The rest is planned once apply has produced the value.
 - `x === null` and `typeof x` on an output are answered from its schema type without a cut. An output is never null, and one that is an object, a list or a map is always truthy. A read whose arguments are pending may find nothing, which is `null`, never `undefined`.
 

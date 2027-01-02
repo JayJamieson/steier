@@ -196,7 +196,8 @@ type Question struct {
 	// Value is the ref of the value asked about, such as
 	// "fake.s3.Bucket:assets.region".
 	Value string `json:"value"`
-	// Ask is truthy, eq, lt, le, gt, ge or in.
+	// Ask is truthy, eq, lt, le, gt, ge, in, or startsWith, endsWith or
+	// includes of text.
 	Ask string `json:"ask"`
 	// Operand is the known value Value is compared with, a list of them
 	// for in, or {"$pending": ref} for another value known only after

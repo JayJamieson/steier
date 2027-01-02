@@ -50,6 +50,7 @@ A source is a folder of the project, or a remote one that `steier lock` pinned (
  content: `WEB_URL=http://${web.ip}/`        → __d.tpl makes {"$join": ["WEB_URL=http://", {"$pending": "…web.ip"}, "/"]}
  if (web.ip === "x") ...                     → __d.test on a pending value → BOOLEAN CUT → rerun with true and false (previews)
  web.ip.slice(0, 3)                          → Proxy trap → PLAIN CUT, the pass ends at that line
+ web.ip.startsWith("10.")                    → a question, as web.ip === "x" is: cut where it decides or is used
  slicer.groups.getGroup({ name })            → READ CUT → Go runs the read off the owner goroutine, caches it, reruns
  steier.asset("files/index.html")            → ASSET CUT → Go hashes the file off the owner goroutine, caches it, reruns
  VM("db", {...}, { adopt: "vm-3" }), no row   → IMPORT CUT → Go runs driver.import off the owner goroutine, caches it,

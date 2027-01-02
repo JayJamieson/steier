@@ -519,3 +519,23 @@
       create  app.svc.Thing:a props={"tags":["x"]}  (steier.js:3)
       E_PROP_TYPE at steier.js:4: app.svc.Thing.config.ports[1] takes a number, and it is given a string
         fix: pass a number. A template or a + with text makes a string, also around a value known after apply
+== 95-text-question
+   expect: PLAIN CUT at line 6, where String takes the answer. startsWith of text with a pending part at line 5 is a question, and asking it cuts nothing. 
+      create  fake.s3.Bucket:assets props={}  (steier.js:3)
+      PLAIN CUT at steier.js:6: an answer known only after apply, used as a string value (on fake.s3.Bucket:assets.arn)
+== 96-text-question-branch
+   expect: BOOLEAN CUT at line 5 asking startsWith of the region, with a preview of each answer. Each preview answers line 6's question from its assumption, so String of it is text. endsWith with a pending operand is a plain cut in both, at line 7. 
+      create  fake.s3.Bucket:assets props={}  (steier.js:3)
+      create  fake.s3.Bucket:other props={}  (steier.js:4)
+      BOOLEAN CUT at steier.js:5:5: startsWith:fake.s3.Bucket:assets.region:"eu-"
+    preview assuming startsWith:fake.s3.Bucket:assets.region:"eu-"=true
+        create  fake.s3.Bucket:assets props={}  (steier.js:3)
+        create  fake.s3.Bucket:other props={}  (steier.js:4)
+        create  fake.dns.Record:eu props={"name":"eu","value":"yes"}  (steier.js:5)
+        create  fake.dns.Record:flag props={"name":"f","value":"true"}  (steier.js:6)
+        PLAIN CUT at steier.js:7: .endsWith of it (on fake.s3.Bucket:assets.region)
+    preview assuming startsWith:fake.s3.Bucket:assets.region:"eu-"=false
+        create  fake.s3.Bucket:assets props={}  (steier.js:3)
+        create  fake.s3.Bucket:other props={}  (steier.js:4)
+        create  fake.dns.Record:flag props={"name":"f","value":"false"}  (steier.js:6)
+        PLAIN CUT at steier.js:7: .endsWith of it (on fake.s3.Bucket:assets.region)

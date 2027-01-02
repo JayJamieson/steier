@@ -115,6 +115,11 @@
     return out;
   }
   const COMPARE = { eq: (a, b) => a === b, lt: (a, b) => a < b, le: (a, b) => a <= b, gt: (a, b) => a > b, ge: (a, b) => a >= b };
+  // TEXT_ASKS are the string methods that ask a question of text: each
+  // answers true or false, so text known only after apply gives a question
+  // that a decision asks, as a comparison does.
+  const TEXT_ASKS = ["startsWith", "endsWith", "includes"];
+  for (const m of TEXT_ASKS) COMPARE[m] = (a, b) => typeof a === "string" && String.prototype[m].call(a, b);
   // answered is the answer the assumptions so far give q, or undefined.
   function answered(q, falsy) {
     const key = questionKey(q);
@@ -138,6 +143,17 @@
     const a = answered(q, falsy);
     if (a !== undefined) return a !== negate;
     __cut(nativeStringify({ kind: "boolean", key: questionKey(q), question: q, at: at ?? where(), refs }));
+  }
+  // isTextInfo reports whether i is text known only after apply: joined
+  // around a value known after apply, or an output the schema says is a
+  // string.
+  const isTextInfo = (i) => i.kind === "join" || (i.kind === "pending" && i.type?.type === "string");
+  // textAsk is text.m(operand) of text known only after apply, m one of
+  // TEXT_ASKS: a question of it. Any other argument is a plain cut.
+  function textAsk(i, m, args) {
+    const o = args.length === 1 ? (lab(args[0])?.kind === "known" ? lab(args[0]).value : lab(args[0]) ? undefined : args[0]) : undefined;
+    if (typeof o !== "string") return cutPlain(i, `.${m} of it`);
+    return asking(question(valueRef(i), m, o), false, refsOf(i), falsyOf(i));
   }
   // asking is a decision's result as a value: a question, answered where
   // the program branches on it, or used as data once an assumption answers
@@ -206,13 +222,14 @@
           if (typeof m === "function") return (...args) => wrapKnown(m.apply(v, args.map(unwrapDeep)), info.from);
           return wrapKnown(m, info.from);
         }
-        if (k === Symbol.toPrimitive) return (hint) => cutPlain(info, `used as a ${hint} value`);
+        if (k === Symbol.toPrimitive) return (hint) => (info.kind === "question" ? asData(info, `an answer known only after apply, used as a ${hint} value`) : cutPlain(info, `used as a ${hint} value`));
         if (k === Symbol.iterator) return () => cutPlain(info, "a loop or spread over it");
         if (typeof k === "symbol") return undefined;
         if (info.kind === "pending") {
           const c = childOf(info, k);
           if (c) return make(c);
         }
+        if (TEXT_ASKS.includes(k) && isTextInfo(info) && !isSecretish(info)) return (...args) => textAsk(info, k, args);
         return cutPlain(info, `.${String(k)} of it`);
       },
       has(t, k) {
