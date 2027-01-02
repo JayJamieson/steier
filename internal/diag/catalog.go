@@ -46,7 +46,7 @@ var catalog = []Entry{
 		Fix: "pass a value of the type the message names"},
 	{Code: "E_NO_SUCH_ATTR", When: "The type has no such output, or an object output or a read's result, whose schema declares its fields, has no such field.",
 		Fix: "read one of the outputs or fields the message lists"},
-	{Code: "E_ID_DERIVED", When: "A resource's or component's ID is built from a resource output.",
+	{Code: "E_ID_DERIVED", When: "A resource's or a provider component's ID is built from a resource output.",
 		Fix: "key the resource by a literal, an index or a value known at plan"},
 	{Code: "E_DUPLICATE_KEY", When: "Two resources share a key.",
 		Fix: "give one of them another ID, or put one in a steier.component"},
