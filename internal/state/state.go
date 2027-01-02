@@ -55,7 +55,9 @@ type Row struct {
 
 // State is one stage's rows, saved to its Store after every change so an
 // interrupted run loses at most the operation in flight. It is safe for
-// concurrent use.
+// concurrent use. One mutex guards the rows, the store's version and the
+// lease, so the renewals of a lease and the saves of the run holding it take
+// turns and never conflict with each other.
 type State struct {
 	mu    sync.Mutex
 	store Store
@@ -69,6 +71,10 @@ type State struct {
 	// relative to the project, so refresh, destroy and the deletion of rows
 	// the program dropped can load it without the program.
 	Providers map[string]string `json:"providers,omitempty"`
+	// Lease is the stage lock of a run on a shared store, and nil when no
+	// run holds one. See lease.go.
+	Lease *Lease `json:"lease,omitempty"`
+	lease leaseRun
 }
 
 func loadState(ctx context.Context, store Store) (*State, error) {
@@ -77,7 +83,7 @@ func loadState(ctx context.Context, store Store) (*State, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading the state: %w", err)
 	}
-	s.stored = version
+	s.stored, s.lease.doc = version, b
 	if b == nil {
 		return s, nil
 	}
@@ -94,14 +100,12 @@ func loadState(ctx context.Context, store Store) (*State, error) {
 }
 
 func (s *State) saveLocked(ctx context.Context) error {
-	b, _ := json.MarshalIndent(s, "", "  ")
 	// The change being saved has already happened. A run interrupted now
-	// still records it, or the next run would not know it exists.
-	version, err := s.store.Write(context.WithoutCancel(ctx), b, s.stored)
-	if err != nil {
+	// still records it, or the next run would not know it exists, so the
+	// write ignores ctx's cancellation.
+	if err := s.writeLocked(ctx); err != nil {
 		return fmt.Errorf("saving the state: %w", err)
 	}
-	s.stored = version
 	return nil
 }
 
