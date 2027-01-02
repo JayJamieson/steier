@@ -252,6 +252,17 @@ func (s *Server) SetFile(hostname, path, content string) {
 	s.vms[hostname].Files[path] = content
 }
 
+// AddVM makes a VM in group with tags, as something steier did not create,
+// and returns its hostname.
+func (s *Server) AddVM(group string, tags ...string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.next++
+	v := &VM{Hostname: fmt.Sprintf("%s-%d", group, s.next), IP: fmt.Sprintf("192.168.137.%d/24", s.next+1), Group: group, Tags: tags, Files: map[string]string{}}
+	s.vms[v.Hostname] = v
+	return v.Hostname
+}
+
 // RemoveVM deletes a VM behind steier's back.
 func (s *Server) RemoveVM(hostname string) {
 	s.mu.Lock()
