@@ -208,3 +208,5 @@ Config: `url` is the daemon's unix socket path (starting with `/` or `./`) or it
 ## Commands
 
 `steier --help` lists them. Each takes `--dir <project>` and `--json`, and the stage-scoped ones take `--stage <name>` (default `dev`).
+
+**The loop.** Edit `steier.js`, run `steier plan --json` and read `diagnostics` first: each is `{ code, at, message, fix }`, so apply the `fix` (see Errors). Then read the plan's `changes`, its `stop`, where a cut ended the pass, and its `previews`. Apply, and read `status`: `converged`, `incomplete` with the next plan in `next`, which another `steier apply` applies, `aborted`, or `failed` with `diagnostics`, one for each change that failed, with its `key`. A command's other errors print `{ error, code, diagnostics }`. Exit codes: 0 done, 1 failed, 2 a usage error, or drift for `refresh --check`, 3 incomplete.
