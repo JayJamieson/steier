@@ -55,7 +55,7 @@ const site = steier.provider("github.com/acme/web/site@v1")   // a provider with
 export const blog = site.StaticSite("blog", { slicer, page })   // keys inside start with blog/
 ```
 
-A provider's `components.js` exports its components, and a program calls them on an instance of the provider. A component gets the ID, one object of arguments and the instance it was called on, and runs as `steier.component(id, ...)` would run it. It loads no provider of its own: the caller passes the instances it uses in the arguments. A component is program code, so pending values, cuts and the secret rules work inside it as in the program, and an error inside one names its file in the provider folder. `steier schema` lists each provider's components, and `docs/providers.md` is the contract for writing them.
+A provider's `components.js` exports its components, and a program calls them on an instance of the provider. A component gets the ID, one object of arguments and the instance it was called on, and runs as `steier.component(id, ...)` would run it. It loads no provider of its own and reads no other stack: the caller passes the instances and outputs it uses in the arguments. A component is program code, so pending values, cuts and the secret rules work inside it as in the program, and an error inside one names its file in the provider folder. `steier schema` lists each provider's components, and `docs/providers.md` is the contract for writing them.
 
 ## Known and pending values
 

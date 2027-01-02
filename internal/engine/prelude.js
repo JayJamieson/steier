@@ -28,6 +28,17 @@
     return PROVIDERS[provider]?.reads?.[rest.join(".")];
   };
 
+  function caller() {
+    for (const line of new Error().stack.split("\n")) {
+      const m = line.match(/([\w./-]+\.js):(\d+)(?::(\d+))?/);
+      if (m && m[1] !== "__entry.js") return m;
+    }
+    return null;
+  }
+  // inComponent reports whether the code running now is a provider's
+  // components.js, or a module it imports.
+  const inComponent = () => { const m = caller(); return !!m && MOUNTS.some(([from]) => m[1].startsWith(from)); };
+
   function where() {
     for (const line of new Error().stack.split("\n")) {
       const m = line.match(/([\w./-]+\.js):(\d+)(?::(\d+))?/);
@@ -583,6 +594,9 @@
   // They are plain data. Each name the program touches is a use, which the
   // plan pins.
   function outputs(path, options) {
+    // A component's path would resolve against whichever project calls it,
+    // so a fetched provider could read any stack near its caller.
+    if (inComponent()) fail("E_PROGRAM", "a provider's components read no other stack. Pass what a component needs from steier.outputs in its arguments");
     const form = 'such as steier.outputs("../core", { stage: steier.stage })';
     if (lab(path) || typeof path !== "string" || !(path === "." || path.startsWith("./") || path.startsWith("../"))) {
       fail("E_OPTION", `the path of steier.outputs is another project's directory from this one's, starting with ./ or ../, or "." for this project, ${form}`);
