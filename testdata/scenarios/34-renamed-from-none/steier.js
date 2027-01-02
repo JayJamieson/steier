@@ -1,3 +1,3 @@
-// expect: E_RENAME at line 3, as neither key has a row: a mistyped old key would otherwise create a second bucket.
+// expect: neither key has a row, as in a new stage, so assets is a create and renamedFrom does nothing.
 const fake = steier.provider("./fake")
-fake.s3.Bucket("assets", {}, { renamedFrom: "fake.s3.Bucket:olde" })
+fake.s3.Bucket("assets", {}, { renamedFrom: "fake.s3.Bucket:old" })

@@ -183,8 +183,9 @@
    expect: E_RENAME at line 3, as both the old key and the new one have a row. 
       E_RENAME at steier.js:3: fake.s3.Bucket:assets says it was renamed from fake.s3.Bucket:old, but both have a row. Take renamedFrom off, and apply deletes the old one as the program no longer declares it
 == 34-renamed-from-none
-   expect: E_RENAME at line 3, as neither key has a row: a mistyped old key would otherwise create a second bucket. 
-      E_RENAME at steier.js:3: fake.s3.Bucket:assets says it was renamed from fake.s3.Bucket:olde, but neither has a row. Check the old key, or take renamedFrom off to create it
+   expect: neither key has a row, as in a new stage, so assets is a create and renamedFrom does nothing. 
+      create  fake.s3.Bucket:assets options={"renamedFrom":"fake.s3.Bucket:old"} props={}  (steier.js:3)
+      complete, outputs={"outputs":{},"deps":[]}
 == 35-renamed-from-declared
    expect: E_RENAME at line 4, as the old key is declared after the one renamed from it. 
       same    fake.s3.Bucket:assets moveFrom=fake.s3.Bucket:old options={"renamedFrom":"fake.s3.Bucket:old"} props={}  (steier.js:3)
