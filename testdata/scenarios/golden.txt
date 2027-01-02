@@ -477,3 +477,8 @@
 == 79-import
    expect: LOAD ERROR E_IMPORT at steier.js:4: the project has no network.js. 
    LOAD ERROR E_IMPORT at steier.js:4: steier.js:4:1: ./network.js is not a module of the program: the project has no network.js, outside hidden folders, out and node_modules
+== 80-program
+   expect: E_PROGRAM at steier.js:6: regions is not defined. The bucket declared before it is planned. 
+      create  fake.s3.Bucket:assets props={}  (steier.js:4)
+      create  fake.lambda.Function:api deps=fake.s3.Bucket:assets props={"bucket":{"$pending":"fake.s3.Bucket:assets.arn"}}  (steier.js:5)
+      E_PROGRAM at steier.js:6: ReferenceError: regions is not defined

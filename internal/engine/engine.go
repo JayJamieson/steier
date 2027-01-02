@@ -863,7 +863,11 @@ func (e *Engine) runPass(ctx context.Context, proj *Project, assume []Assumption
 	err = sb.Load(ctx, "__entry.js")
 	_ = sb.Close()
 	if err != nil && p.Stop == nil {
-		p.Err = err
+		if se, ok := errors.AsType[*sandbox.ScriptError](err); ok {
+			p.Stop = thrown(se, proj.mounts)
+		} else {
+			p.Err = err
+		}
 	}
 	return p
 }

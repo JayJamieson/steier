@@ -154,6 +154,7 @@ func TestComponentRules(t *testing.T) {
 		{`export function StaticSite(id, args, self) {}`, `steier.provider("./site").StaticSite("a", {}, {})`, "E_PROGRAM", "steier.js:1", "takes an ID and one object of arguments"},
 		{`export function StaticSite(id, args, self) { const f = steier.provider; f("./x") }`, program, "E_PROGRAM", "site/components.js:1", "call steier.provider directly"},
 		{`export function StaticSite(id, args, self) { self.Other("x", {}) }`, program, "E_UNKNOWN_TYPE", "site/components.js:1", "site has no type, read or component Other"},
+		{"export function StaticSite(id, args, self) {\n  return args.nope.title\n}", program, "E_PROGRAM", "site/components.js:2", "TypeError"},
 		{`export function StaticSite(id, args, self) { self.page.count() }`, program, "E_PROVIDER_NEEDS_CONFIG", "site/components.js:1", "site.page.count needs config url"},
 	} {
 		dir := t.TempDir()
