@@ -33,7 +33,7 @@ pinned   github.com/JayJamieson/steier/providers/slicer@main  slicer at b89376cd
 
 `steier lock` asks GitHub for the commit that the ref names, fetches that commit, and writes the commit and a SHA-256 digest of the provider folder to `steier.lock`. Your commit and digest will differ from the ones shown here. Commit `steier.lock`.
 
-Until you run `steier lock`, every other command fails on the source:
+Until you run `steier lock`, `plan`, `apply` and `schema` fail on the source:
 
 ```text
 steier: E_PROVIDER_UNLOCKED: steier.js:1:16: github.com/JayJamieson/steier/providers/slicer@main has no pin in steier.lock: run steier lock

@@ -12,7 +12,7 @@ Write the program as ES modules that import each other by paths starting with `.
 
 ### Every JavaScript file in the project is parsed
 
-steier parses every `.js` file in the project when it loads the program, including files nothing imports. It skips folders whose names start with `.`, the folders `out` and `node_modules`, and provider folders. A syntax error in any other `.js` file fails every command with `E_SYNTAX`, and so fails `steier lock`.
+steier parses every `.js` file in the project when it loads the program, including files nothing imports. It skips folders whose names start with `.`, the folders `out` and `node_modules`, and provider folders. A syntax error in any other `.js` file fails `plan`, `apply`, `schema` and `lock` with `E_SYNTAX`. Commands that do not load the program, such as `status`, `refresh`, `destroy` and `secret`, still run.
 
 Keep JavaScript that is not part of the program in a folder steier skips.
 
