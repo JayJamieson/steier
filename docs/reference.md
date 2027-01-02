@@ -59,12 +59,12 @@ A provider's `components.js` exports its components, and a program calls them on
 
 ## Known and pending values
 
-An output is **known** when the state has it and the resource is unchanged, and **pending** when it will exist only after apply. Pending values flow into props, template strings and `JSON.stringify` as placeholders, and apply fills them in round by round.
+An output is **known** when the state has it and the resource is unchanged, and **pending** when it will exist only after apply. Pending values flow into props, template strings, `JSON.stringify` and an array's `join` as placeholders, and apply fills them in round by round. A spread of an object output whose schema names its fields flows field by field. A built-in such as `Math.max` on a known value gives a known value that still depends on its resource.
 
 Anything else on a pending value ends the current pass at that line, a **cut**:
 
-- A decision (`if`, `? :`, `&&`, `||`, `===`, `<`, and so on) is a **boolean cut**. `plan` previews each answer.
-- Any other use (`.slice()`, arithmetic, a loop, a spread, `Array.includes`) is a **plain cut**. `plan` shows what comes before it. The rest is planned once apply has produced the value.
+- A decision (`if`, `? :`, `&&`, `||`, `===`, `<`, `list.includes(x)` of a list of known values, and so on) is a **boolean cut**. `plan` previews each answer.
+- Any other use (`.slice()`, arithmetic, `Math.max`, a loop, a spread of a list, `indexOf`) is a **plain cut**. `plan` shows what comes before it. The rest is planned once apply has produced the value.
 - `x === null` and `typeof x` on an output are answered from its schema type without a cut. An output is never null, and one that is an object, a list or a map is always truthy. A read whose arguments are pending may find nothing, which is `null`, never `undefined`.
 
 A `try`/`catch` cannot swallow a cut.
