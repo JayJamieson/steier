@@ -61,6 +61,7 @@ The flags on a field are:
 | `replace` | props | A change to this prop deletes the resource and creates it again. |
 | `secret` | props, config | The field takes a secret handle and refuses a literal (`E_SECRET_LITERAL`). |
 | `secretOk` | props, config | The field may hold a secret handle, alone or joined with text. Any other field refuses one (`E_SECRET_LEAK`). |
+| `writeOnly` | props | The platform takes the prop and never gives it back, as a password. An adoption takes the program's value for it, and `import` leaves it out. |
 | `echo` | outputs | The output equals the named string prop, so the planner knows it before apply. |
 | `stable` | outputs | An update leaves the output unchanged, so it stays known while its resource updates. |
 | `of` | list outputs | The element's field, so a program can index a list that is not known yet. |
@@ -70,7 +71,7 @@ Outputs that are neither `echo` nor known from the state are pending until apply
 
 ## driver.js
 
-The driver exports four async functions. Each takes one object:
+The driver exports four async functions, and may export a fifth, `import`. Each takes one object:
 
 ```js
 export async function apply({ op, type, key, tag, project, stage, config, props, prior }) {
@@ -83,6 +84,10 @@ export async function destroy({ type, key, tag, project, stage, prior }) {}
 export async function read({ type, project, stage, config, args }) {
   return anyJSONValue
 }
+async function importThing({ type, key, tag, project, stage, config, physical }) {
+  return { physical, props, outputs }
+}
+export { importThing as import }   // import is reserved, so export it by this name
 ```
 
 - `type` is the full type name, such as `notes.note.Note`, and `key` the resource key.
@@ -92,6 +97,7 @@ export async function read({ type, project, stage, config, args }) {
 - `outputs` must hold every output in the schema.
 - `refresh` returns `exists: false` when the thing is gone. `drift` is a list of human-readable differences, empty when the thing matches. `refresh --write` records a drifted row's returned `outputs` and marks it, so the next apply updates it.
 - `destroy` is named for JavaScript, where `delete` is reserved.
+- `import` is optional, and is what the `adopt` option uses. It changes nothing and reports what is live under `physical`: `physical` as steier should record it, `props` as a program would declare them to make that thing, leaving out `writeOnly` props and any prop left at what a program that leaves it out gets, and `outputs` as `apply` would return them. Throw `E_NOT_FOUND` when there is no such thing, and `E_NO_IMPORT` for a type that cannot be adopted. A driver with no `import` cannot adopt anything (`E_NO_IMPORT`). It runs during plan, and again at apply.
 - A thrown `Error` fails the call with its message. Set its `name` to an `E_` code, such as `E_NOT_FOUND`, and steier reports that code. A code the schema lists as `transient` is tried again when the resource has a `retry` option.
 
 The driver may import other modules in its folder and nothing outside it. Each call runs in a new ajar sandbox that is closed before the call returns, so a driver keeps no state between calls. The sandbox has ajar's core platform (`console`, `URL`, `TextEncoder`, timers, `crypto.getRandomValues` and the like), `steier:http` and `steier:fs`. It has no other network or file access. A call may run for up to 20 minutes, or for the type's timeout or the resource's `timeouts` option when one is set. A call past it stops, wherever it is, and fails with `E_TIMEOUT`.
@@ -102,6 +108,7 @@ steier may run any call again after a crash or an interrupted run, so write each
 
 - **Adopt by tag.** `tag` is `steier=<project>/<stage>/<key>` and is the same on every run. Attach it to what you create, and on a create look for a thing that already has it before making a new one. A run that died after creating a thing but before saving the state then finds it instead of making a second.
 - **A delete of something already gone succeeds.** Treat 404 as done.
+- **Find an adopted thing by its physical ID.** An adopted thing does not carry the tag, so `refresh` and an update look it up by `prior.physical`.
 - **Observe before undoing.** If undoing needs something that may be gone, such as running a command on a VM that was deleted, check first and do nothing when it is.
 
 ## Secrets

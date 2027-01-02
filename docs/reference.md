@@ -33,6 +33,7 @@ slicer.vm.File("page", { /* props */ }, {
   renamedFrom: "slicer.vm.File:index",   // its old key: the same resource, moved, with no provider call
   timeouts: { create: "30m", delete: "10m" },   // the longest each of create, update, delete may take
   retry: { attempts: 5 },   // tries, 1 to 50, of an error the provider declares transient. 5 means the same
+  adopt: "vm-3",            // take over what exists, by its physical ID, changing nothing
 })
 ```
 
@@ -42,6 +43,7 @@ slicer.vm.File("page", { /* props */ }, {
 - `renamedFrom` is the key the resource had, with its component prefix, such as `slicer.vm.File:site/index`, and of the same type. The plan shows a `move`, and apply gives the row the new key with no provider call. The row keeps its generation, and rows that depended on the old key now name the new one, so nothing else changes. A prop that differs too is an update or a replace after the move. Once applied the option does nothing, and it can be taken off. When neither key has a row, as in a new stage or after a destroy, the resource is created. It is `E_RENAME` when both keys have a row, when the old key is still declared, or when two resources name the same old key.
 - `timeouts` takes `create`, `update` and `delete`, each a duration in whole numbers with units `h`, `m`, `s` or `ms`, such as `"30m"` or `"1h30m"`. One left out is the type's own, which `steier schema <type>` shows, and with neither a provider call has 20 minutes. A replace's delete keeps to the delete timeout and its create to the create timeout. A call past its timeout fails with `E_TIMEOUT`. What it started is left as a crash would leave it, and running apply again picks it up. The row keeps the option, so the delete after the program drops the resource keeps to it too. Changing only `timeouts` is a `mark`.
 - `retry` counts tries, the first included, of a create, update or delete that fails with an error its provider declares transient, such as a rate limit. It waits 1s before the second try and doubles the wait each time, up to 30s. Any other error, and a call past its timeout, is not tried again. Without the option a call is tried once. A failure after the last try says how many there were. `steier abort` and Ctrl-C stop the retries. The row keeps the option, as it keeps `timeouts`, and changing only `retry` is a `mark`.
+- `adopt` is the physical ID of a thing that exists, such as a VM's hostname, for the resource to take over when its key has no row. The plan asks the provider what is live under that ID, and shows an `adopt`. Apply records a row from it with no provider call, so the thing becomes the resource, with a new generation. A prop that differs from what is live is an update after the adoption, in the same plan, and a `replace` prop that differs is a replace, which deletes the adopted thing. A prop the platform never gives back, such as a password, is `writeOnly` in `steier schema <type>`: the adoption takes the program's value for it and the plan lists it as `uncompared`. From then on the row holds it, so a later change of it updates or replaces as usual. Once the key has a row the option does nothing, and it can stay. `retain` and `adopt` go together: the physical ID a forget prints is what an adopt takes back. The ID must be known before apply: one known only after apply is `E_OPTION`. A provider that cannot import the type fails the plan with `E_NO_IMPORT`, and an ID another row of the stage already has with `E_ADOPT`, since two rows would delete one thing twice. Use `renamedFrom` to give a row a new key.
 - There is no other option. An unknown one, or a known one in another form, is `E_OPTION`.
 
 ## Known and pending values
@@ -77,6 +79,8 @@ Every `export` of `steier.js` is an output of the stack. `plan` and `apply` prin
 | `E_OPTION` | A resource's options name an option there is not, or give one in another form. |
 | `E_RENAME` | A `renamedFrom` cannot move its row: both keys have one, the old key is still declared, or two resources name it. |
 | `E_PROTECTED` | A plan, destroy or `stage rm` would delete or replace a protected resource. |
+| `E_ADOPT` | An `adopt` names a physical ID another row of the stage already has. Use `renamedFrom` instead. |
+| `E_NO_IMPORT` | An `adopt` of a type its provider cannot import. |
 | `E_SECRET_LEAK` | A secret handle reached a prop or config key that is not `secret` or `secretOk`. |
 | `E_SECRET_LITERAL` | A `secret` prop or config key got a literal instead of a handle. |
 | `E_SECRET_OP` | A secret handle was used in an operation other than joining text. |
@@ -98,12 +102,12 @@ The Slicer provider is the folder `providers/slicer` in the steier repository.
 
 | Type | Props | Outputs |
 | --- | --- | --- |
-| `slicer.vm.VM` | `group`, `cpus`, `ramGb`, `tags`, `userdata` (all replace the VM) | `hostname`, `ip`, `group` |
+| `slicer.vm.VM` | `group`, `cpus`, `ramGb`, `tags`, `userdata` (all replace the VM; `cpus`, `ramGb` and `userdata` are writeOnly) | `hostname`, `ip`, `group` |
 | `slicer.vm.File` | `vm`, `path` (replace), `content` (secretOk) or `source` (an asset), `mode`, `uid` | `path`, `sha256` |
 | `slicer.vm.Exec` | `vm`, `run` (secretOk), `env` (secretOk), `uid`, `cwd`, `triggers`, `allowFailure`, `destroy` | `exitCode`, `stdout` |
 | `slicer.vm.Download` | `vm`, `path`, `dest` (inside the project), `triggers` | `dest`, `sha256`, `bytes` |
 
-Read: `slicer.groups.getGroup({ name })` returns `{ name, cpus, ramGb, count }`. An Exec runs again when its props change, so put what should re-run it in `triggers`. Output from an Exec has every secret value replaced with `***`.
+A VM can be adopted by its hostname. The others cannot (`E_NO_IMPORT`). Read: `slicer.groups.getGroup({ name })` returns `{ name, cpus, ramGb, count }`. An Exec runs again when its props change, so put what should re-run it in `triggers`. Output from an Exec has every secret value replaced with `***`.
 
 Config: `url` is the daemon's unix socket path (starting with `/` or `./`) or its http(s) URL. `token` is a secret handle sent as a bearer token, usually `steier.secret("slicer_token")` after `steier secret set slicer_token < ~/.slicer/token`. `group` is the default host group, needed when the daemon has more than one.
 
