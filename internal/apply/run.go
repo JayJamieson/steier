@@ -141,10 +141,13 @@ func (r *Runner) Plan(ctx context.Context, proj *engine.Project) *View {
 	pl := r.Engine.Plan(ctx, proj, r.State.JSON(), lk)
 	v := NewView(pl, r.State, rotatedRows(r.State.Snapshot(), r.Engine.Env.Secrets))
 	v.Pins = pinsOf(pl, lk)
-	v.secrets = provider.PinSecrets(planSecrets(pl), r.Engine.Env.Secrets, nil)
+	v.secrets = provider.PinSecrets(r.pinScope(), planSecrets(pl), r.Engine.Env.Secrets, nil)
 	fillFixes(v, diag.Context{Stage: proj.Stage})
 	return v
 }
+
+// pinScope is the project and stage whose secrets this run pins.
+func (r *Runner) pinScope() string { return r.Engine.Env.Project + "/" + r.Engine.Env.Stage }
 
 // rotatedSince names a secret of pins whose value no longer matches its
 // pin. One r cannot resolve now is left to the call that uses it, which
@@ -666,7 +669,7 @@ func (r *Runner) record(ctx context.Context, d engine.Decl, props, outputs json.
 	}
 	row := &state.Row{Type: d.Type, Provider: d.Provider, Config: d.Config, Props: props, Outputs: outputs, Deps: d.Deps, Physical: physical,
 		Protect: d.Options.Protect, Retain: d.Options.Retain, Timeouts: d.Options.Timeouts, Attempts: d.Options.Retry.Attempts,
-		Secrets: provider.PinSecrets(provider.SecretNames(props), r.Engine.Env.Secrets, old)}
+		Secrets: provider.PinSecrets(r.pinScope(), provider.SecretNames(props), r.Engine.Env.Secrets, old)}
 	return r.State.Record(ctx, d.Key, row, r.Providers.Origin(d.Provider))
 }
 
