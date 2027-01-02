@@ -350,7 +350,7 @@ func (r *Runner) applyOne(ctx context.Context, d engine.Decl) error {
 	prior := r.State.Get(d.Key)
 	if d.Action == engine.Mark && prior != nil {
 		next := *prior
-		next.Protect, next.Retain, next.Timeouts = d.Options.Protect, d.Options.Retain, d.Options.Timeouts
+		next.Protect, next.Retain, next.Timeouts, next.Attempts = d.Options.Protect, d.Options.Retain, d.Options.Timeouts, d.Options.Retry.Attempts
 		return r.State.Put(ctx, d.Key, &next)
 	}
 	p, err := r.providerFor(d.Provider)
@@ -381,7 +381,7 @@ func (r *Runner) applyOne(ctx context.Context, d engine.Decl) error {
 		dir = filepath.ToSlash(rel)
 	}
 	row := &state.Row{Type: d.Type, Provider: d.Provider, Config: d.Config, Props: d.Props, Outputs: out.Outputs, Deps: d.Deps, Physical: out.Physical,
-		Protect: d.Options.Protect, Retain: d.Options.Retain, Timeouts: d.Options.Timeouts}
+		Protect: d.Options.Protect, Retain: d.Options.Retain, Timeouts: d.Options.Timeouts, Attempts: d.Options.Retry.Attempts}
 	return r.State.Record(ctx, d.Key, row, dir)
 }
 

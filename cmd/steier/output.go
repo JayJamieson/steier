@@ -91,6 +91,9 @@ func optionsText(o engine.Options) string {
 			s += fmt.Sprintf(", %s timeout %s", op, d)
 		}
 	}
+	if n := o.Retry.Attempts; n > 0 {
+		s += fmt.Sprintf(", %d attempts", n)
+	}
 	return s
 }
 
