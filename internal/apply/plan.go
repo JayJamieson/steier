@@ -21,16 +21,19 @@ import (
 )
 
 // Change is one thing a plan would do. Options are the declared ones, for
-// a change that records them. Physical names what a forget leaves live. A
-// move is keyed by the old key, and To is the new one.
+// a change that records them. Physical names what a forget leaves live, or
+// what an adoption takes over. A move is keyed by the old key, and To is
+// the new one. Uncompared are the writeOnly props an adoption takes from
+// the program without comparing them with what is live.
 type Change struct {
-	Key      string          `json:"key"`
-	Action   engine.Action   `json:"action"`
-	At       string          `json:"at,omitempty"`
-	Props    json.RawMessage `json:"props,omitempty"`
-	Options  engine.Options  `json:"options,omitzero"`
-	Physical string          `json:"physical,omitempty"`
-	To       string          `json:"to,omitempty"`
+	Key        string          `json:"key"`
+	Action     engine.Action   `json:"action"`
+	At         string          `json:"at,omitempty"`
+	Props      json.RawMessage `json:"props,omitempty"`
+	Options    engine.Options  `json:"options,omitzero"`
+	Physical   string          `json:"physical,omitempty"`
+	To         string          `json:"to,omitempty"`
+	Uncompared []string        `json:"uncompared,omitempty"`
 }
 
 // View is a plan as the user reads it: the changes of one pass against the
@@ -73,6 +76,9 @@ func NewView(pl *engine.Plan, st *state.State) *View {
 		if d.MoveFrom != "" {
 			declared[d.MoveFrom] = true
 			v.Changes = append(v.Changes, Change{Key: d.MoveFrom, Action: engine.Move, At: d.At, To: d.Key})
+		}
+		if a := d.Adopt; a != nil {
+			v.Changes = append(v.Changes, Change{Key: d.Key, Action: engine.Adopt, At: d.At, Options: d.Options, Physical: a.Physical, Uncompared: a.Uncompared})
 		}
 		if d.Action != engine.Same {
 			v.Changes = append(v.Changes, Change{Key: d.Key, Action: d.Action, At: d.At, Props: d.Props, Options: d.Options})
@@ -227,6 +233,14 @@ func Fingerprint(proj *engine.Project, st *state.State) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// adoptionKey is what an adoption is keyed by in a saved plan's branches:
+// the key and the physical ID, as "key@physical". The update or replace
+// after it is keyed by the key, so both fit one branch. The import runs
+// again at apply, so a thing that changed since the plan gives another
+// follow-up, and a different ID another entry, which the plan did not
+// approve.
+func adoptionKey(key, physical string) string { return key + "@" + physical }
+
 // NewSaved records v as the approved plan for proj and st.
 func NewSaved(v *View, proj *engine.Project, st *state.State) *Saved {
 	bs, complete := branches(v, nil)
@@ -239,7 +253,11 @@ func branches(v *View, inherited map[string]engine.Action) ([]map[string]engine.
 		cur[k] = a
 	}
 	for _, c := range v.Changes {
-		cur[c.Key] = c.Action
+		if c.Action == engine.Adopt {
+			cur[adoptionKey(c.Key, c.Physical)] = c.Action
+		} else {
+			cur[c.Key] = c.Action
+		}
 	}
 	if len(v.Previews) == 0 {
 		return []map[string]engine.Action{cur}, v.Complete()
