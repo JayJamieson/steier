@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: MIT
+
+package diag
+
+// catalog is every code steier reports, in the order the reference lists
+// them. A fix may name the stage as {stage}. TestEveryCodeHasAnEntry fails
+// when the source emits a code this lacks, and TestReferenceMatches when
+// docs/reference.md's table is not what Table makes of it.
+var catalog = []Entry{
+	// The program and its providers.
+	{Code: "E_PROGRAM", When: "The program threw, wrote to a resource's outputs, called `steier.provider` indirectly, or called a component with other than a string ID and one object of arguments.",
+		Fix: "fix the line the error names"},
+	{Code: "E_NONDETERMINISTIC", When: "The program read the clock or `Math.random`. A fixed `new Date(...)` is fine.",
+		Fix: "take times and random values from a resource or a read, or write them out"},
+	{Code: "E_IMPORT", When: "An import in a provider's components that is not a module of its folder, by a path starting with `./` or `../`, or is an `import()`. Or an import in the program of a module in a provider folder.",
+		Fix: "import a module of the same folder by a path starting with ./ or ../, and call a provider's components on an instance of it"},
+	{Code: "E_UNKNOWN_PROVIDER", When: "`steier.provider` was reached in a way the loader could not see, or a row's provider is neither named nor recorded.",
+		Fix: "call steier.provider directly, with its source written out"},
+	{Code: "E_PROVIDER_SOURCE", When: "A source that is not a literal, a conditional on `steier.stage` between sources or a top-level `const` bound to one, or that is none of the forms. Or a `steier.provider` call in a provider's components, which load none.",
+		Fix: `write the source in the call, such as steier.provider("./providers/slicer"), and pass a component the instances it uses`},
+	{Code: "E_PROVIDER_LOAD", When: "A source names no provider steier can use: no folder with `schema.json` at the path, in the repository or in the archive, no `driver.js` for its types and reads, nothing offered at all, or a `components.js` export that is not a function, is the default, or has the name of a service of the provider's types.",
+		Fix: "point the source at a folder with schema.json, from the directory of the file that names it"},
+	{Code: "E_PROVIDER_NO_CONFIG", When: "Config for a provider with only components.",
+		Fix: "call steier.provider with its source alone"},
+	{Code: "E_PROVIDER_NEEDS_CONFIG", When: "A type or read of an instance whose config lacks a field the schema marks `required`.",
+		Fix: "give steier.provider the config steier schema <provider> lists"},
+	{Code: "E_PROVIDER_UNLOCKED", When: "A remote source with no pin in `steier.lock`.",
+		Fix: "run steier lock, and commit steier.lock"},
+	{Code: "E_PROVIDER_VERSION_CONFLICT", When: "One stage names two sources that give one provider name.",
+		Fix: "name one source for the provider everywhere, or a conditional on steier.stage between them"},
+	{Code: "E_PROVIDER_FETCH", When: "`steier lock` or a fetch of a pin failed: the host, the ref, or an archive steier refuses.",
+		Fix: "check the source and the network, set GITHUB_TOKEN for a private repository, and run the command again"},
+	{Code: "E_LOCK_MISMATCH", When: "A fetched or cached folder does not have the digest its pin holds.",
+		Fix: "run steier lock --update if the source moved on purpose, and commit steier.lock"},
+	{Code: "E_UNKNOWN_TYPE", When: "The provider has no such type, read or component.",
+		Fix: "call a type as instance.<service>.<Type>(...); steier schema lists them"},
+	{Code: "E_UNKNOWN_PROP", When: "The type has no such prop, or the provider no such config key.",
+		Fix: "use one of the names the message lists"},
+	{Code: "E_NO_SUCH_ATTR", When: "The type has no such output.",
+		Fix: "read one of the outputs the message lists"},
+	{Code: "E_ID_DERIVED", When: "A resource's or component's ID is built from a resource output.",
+		Fix: "key the resource by a literal, an index or a value known at plan"},
+	{Code: "E_DUPLICATE_KEY", When: "Two resources share a key.",
+		Fix: "give one of them another ID, or put one in a steier.component"},
+	{Code: "E_OPTION", When: "A resource's options name an option there is not, or give one in another form. `steier.outputs` without its stage, or with a path or stage not in its form.",
+		Fix: "write the option in the form the reference shows"},
+	{Code: "E_ASSET_MISSING", When: "`steier.asset` names a file that does not exist in the project.",
+		Fix: "fix the path, from the project's directory"},
+
+	// Resource options.
+	{Code: "E_RENAME", When: "A `renamedFrom` cannot move its row: both keys have one, the old key is still declared, or two resources name it.",
+		Fix: "name the old key in one renamedFrom, and stop declaring it"},
+	{Code: "E_RECREATE_AMBIGUOUS", When: "A plan deletes a resource of a type its schema marks `stateful`, such as a VM, while it creates one of the same type and props under another key.",
+		Fix: "add renamedFrom with the old key to keep it, or apply the delete and the create apart"},
+	{Code: "E_PROTECTED", When: "A plan, destroy or `stage rm` would delete or replace a protected resource.",
+		Fix: "take protect off in a deploy of its own, then make the change"},
+	{Code: "E_ADOPT", When: "An `adopt` names a physical ID another row of the stage already has.",
+		Fix: "use renamedFrom with that row's key to give it a new one"},
+	{Code: "E_NO_IMPORT", When: "An `adopt` of a type its provider cannot import.",
+		Fix: "take adopt off, and let apply create the resource"},
+	{Code: "E_NOT_FOUND", When: "A provider found no such thing: an `adopt` of a physical ID nothing has, or a read of something missing.",
+		Fix: "check the ID or the read's arguments against what is live"},
+
+	// Secrets.
+	{Code: "E_SECRET_LEAK", When: "A secret handle reached a prop or config key that is not `secret` or `secretOk`.",
+		Fix: "pass the handle only to a prop the schema marks secret or secretOk"},
+	{Code: "E_SECRET_LITERAL", When: "A `secret` prop or config key got a literal instead of a handle.",
+		Fix: "pass steier.secret(name), and set the value with steier secret set name --stage {stage}"},
+	{Code: "E_SECRET_OP", When: "A secret handle was used in an operation other than joining text.",
+		Fix: "pass the handle through unchanged, or join it into a template"},
+	{Code: "E_SECRET_BRANCH", When: "The program branched on a secret handle.",
+		Fix: "branch on something known at plan, not a secret"},
+	{Code: "E_SECRET_MISSING", When: "A secret the program or config names has no value.",
+		Fix: "ask for its value, and set it with steier secret set, or the variable the message names. Never invent a value"},
+	{Code: "E_SECRET_ROTATED", When: "`apply --plan`: a secret the plan's props take changed value since the plan.",
+		Fix: "plan again: the plan shows what takes the secret as an update"},
+
+	// Other stacks.
+	{Code: "E_STACK_GONE", When: "`steier.outputs` names a project or stage that is not there, or has nothing deployed.",
+		Fix: "apply that stack first, or fix the path or stage"},
+	{Code: "E_OUTPUT_MISSING", When: "`steier.outputs` has no output of the name read.",
+		Fix: "read one of the outputs the message lists, or export it from that stack and apply it"},
+	{Code: "E_STACK_CYCLE", When: "Two stacks read each other's outputs, or a stack reads its own stage.",
+		Fix: "move what they share into a third stack"},
+	{Code: "E_HAS_CONSUMERS", When: "A plan drops an output another stack uses, or a destroy or `stage rm` meets a stack another reads.",
+		Fix: "change the stacks the message names to stop reading it, and apply them first"},
+	{Code: "E_SECRET_OUTPUT", When: "Another stack's output holds a secret handle.",
+		Fix: "set the secret in this stack with steier secret set, and use steier.secret"},
+
+	// Apply.
+	{Code: "E_PLAN_STALE", When: "`apply --plan`: the program, a provider, a provider's pin, the state or another stack's output the plan used changed since the plan.",
+		Fix: "plan again, and apply the new plan"},
+	{Code: "E_OWNED", When: "At apply: a create found a thing of its name that this stack did not make, or an update found its thing's name on another resource's.",
+		Fix: "adopt it with the ID in the message, or change the ID"},
+	{Code: "E_RESOURCE_GONE", When: "At apply: an update found its thing gone.",
+		Fix: "run steier refresh --write --stage {stage}, then plan again"},
+	{Code: "E_TIMEOUT", When: "At apply: a create, update or delete ran past its timeout.",
+		Fix: "apply again to pick up what it started, or raise the timeouts option"},
+	{Code: "E_READ", When: "A read, or a read of another stack's state, failed with no code of its own.",
+		Fix: "the message says what failed; fix it and plan again"},
+
+	// Stages, state and locks.
+	{Code: "E_NO_PROJECT", When: "The directory has no `steier.json`.",
+		Fix: "run steier init, or pass --dir with the project's directory"},
+	{Code: "E_STAGE_UNKNOWN", When: "A `--stage` the project does not have.",
+		Fix: "run steier stage new {stage}, or pass a stage steier stage ls lists"},
+	{Code: "E_STAGE_NOT_EMPTY", When: "`stage rm` of a stage that holds resources.",
+		Fix: "run steier destroy --stage {stage} first; --force forgets them on purpose and deletes nothing"},
+	{Code: "E_LOCKED", When: "Another run holds the stage lock.",
+		Fix: "wait for it to finish, or run steier abort --stage {stage}"},
+	{Code: "E_STATE_CONFLICT", When: "Another run wrote the stage's state since this run read it, and changed more than `consumers` or `lease.abort`.",
+		Fix: "run the command again, once the other run has finished"},
+	{Code: "E_LOCK_LOST", When: "Another run took over this run's lease on a shared store, or the lease expired before this run could renew it.",
+		Fix: "run apply again: it adopts the change in flight by its tag"},
+
+	// What a provider's driver meets.
+	{Code: "E_PATH", When: "A provider named a file outside the project.",
+		Fix: "give a path inside the project's directory"},
+	{Code: "E_HTTP", When: "A provider's request could not be sent: a refused connection, a timeout or a bad URL.",
+		Fix: "check the provider's config, such as its url, and that the service is up"},
+	{Code: "E_FS", When: "A provider could not read a file of the project.",
+		Fix: "check the path and the file's permissions"},
+	{Code: "E_FAILED", When: "An error steier has no code for yet, such as a file it cannot read.",
+		Fix: "the message says what failed; fix that and run the command again"},
+
+	// The Slicer provider.
+	{Code: "E_SLICER_CONFIG", Provider: "slicer", When: "The Slicer provider's config lacks `url`, or `group` when the daemon has more than one host group.",
+		Fix: "give steier.provider the url of the daemon, and a group the message lists"},
+	{Code: "E_SLICER_API", Provider: "slicer", When: "The Slicer daemon answered with an error, such as 401 for a wrong token.",
+		Fix: "check the daemon and the token, set with steier secret set slicer_token --stage {stage}"},
+	{Code: "E_EXEC_FAILED", Provider: "slicer", When: "A `slicer.vm.Exec` command exited with a status other than 0.",
+		Fix: "fix the command, or set allowFailure: true"},
+}
