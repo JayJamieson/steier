@@ -16,6 +16,8 @@ import (
 	"slices"
 	"sort"
 	"sync"
+
+	"github.com/JayJamieson/steier/internal/provider"
 )
 
 // Row is what steier recorded about one applied resource. A Row is never
@@ -43,6 +45,9 @@ type Row struct {
 	// Retain is the retain option as last applied: when the row leaves the
 	// program, or on destroy, steier drops it and deletes nothing.
 	Retain bool `json:"retain,omitempty"`
+	// Timeouts is the timeouts option as last applied, so a delete after
+	// the program drops the resource still keeps to it.
+	Timeouts provider.Timeouts `json:"timeouts,omitzero"`
 }
 
 // State is one stage's rows, saved to its Store after every change so an

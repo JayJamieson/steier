@@ -72,6 +72,8 @@ type Options struct {
 	// RenamedFrom is the key the resource had before: its row moves to the
 	// new key.
 	RenamedFrom string `json:"renamedFrom,omitempty"`
+	// Timeouts bound each create, update and delete, over the type's own.
+	Timeouts provider.Timeouts `json:"timeouts,omitzero"`
 }
 
 // Decl is one resource the program declared in a pass.
@@ -319,6 +321,12 @@ func assetHash(dir, rel string) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
+// fail is a rule broken at at, as __fail reports one.
+func fail(code, at, message string) string {
+	b, _ := json.Marshal(Stop{Kind: StopError, Code: code, At: at, Message: message})
+	return string(b)
+}
+
 func (e *Engine) runPass(ctx context.Context, proj *Project, assume map[string]bool, state json.RawMessage, lk *Lookups) Pass {
 	var p Pass
 	if state == nil {
@@ -349,7 +357,12 @@ func (e *Engine) runPass(ctx context.Context, proj *Project, assume map[string]b
 		natives := map[string]func(string){
 			"__emit": func(s string) {
 				var d Decl
-				_ = json.Unmarshal([]byte(s), &d)
+				if err := json.Unmarshal([]byte(s), &d); err != nil {
+					stop(fail("E_PROGRAM", "", fmt.Sprintf("a declaration did not decode: %v", err)))
+				}
+				if err := d.Options.Timeouts.Check(); err != nil {
+					stop(fail("E_OPTION", d.At, fmt.Sprintf("timeouts of %s: %v", d.Key, err)))
+				}
 				p.Decls = append(p.Decls, d)
 			},
 			"__outputs": func(s string) { p.Outputs = json.RawMessage(s) },

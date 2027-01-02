@@ -288,7 +288,9 @@
 
   // readOptions reads a declaration's third argument, in the only forms it
   // takes. dependsOn becomes deps; the rest travels to Go as options.
-  const OPTION_NAMES = ["dependsOn", "protect", "retain", "renamedFrom"];
+  const OPTION_NAMES = ["dependsOn", "protect", "retain", "renamedFrom", "timeouts"];
+  const OPERATIONS = ["create", "update", "delete"];
+  const plainObject = (v) => !lab(v) && typeof v === "object" && v !== null && !Array.isArray(v);
   function readOptions(type, key, o, deps) {
     const out = {};
     if (o === undefined || o === null) return out;
@@ -317,10 +319,27 @@
           }
           out[k] = v;
           break;
+        case "timeouts": {
+          // Go parses each duration, where the schema's are parsed too.
+          const form = `timeouts of ${key} are { create, update, delete }, each a duration such as "30m" or "1h30m"`;
+          if (!plainObject(v)) fail("E_OPTION", form);
+          const t = {};
+          for (const op of Object.keys(v)) {
+            if (!OPERATIONS.includes(op) || (v[op] !== undefined && typeof v[op] !== "string")) fail("E_OPTION", form);
+          }
+          for (const op of OPERATIONS) if (v[op] !== undefined) t[op] = v[op];
+          if (Object.keys(t).length > 0) out[k] = t;
+          break;
+        }
       }
     }
     return out;
   }
+  // marked reports whether an option the row records differs from the
+  // program's, so a declaration that is otherwise the same is a mark.
+  const marked = (opts, row) =>
+    !!opts.protect !== !!row.protect || !!opts.retain !== !!row.retain ||
+    nativeStringify(opts.timeouts ?? {}) !== nativeStringify(row.timeouts ?? {});
 
   const declared = new Set();
   // renamed maps each renamedFrom key to the key that took it.
@@ -373,7 +392,7 @@
       const why = propNames.filter((k) => schema.props[k]?.replace && differs(k)).join(", ");
       fail("E_PROTECTED", `${key} is protected, and a change of ${why} replaces it. Take protect off in a deploy of its own first`);
     }
-    if (action === "same" && (!!opts.protect !== !!row.protect || !!opts.retain !== !!row.retain)) action = "mark";
+    if (action === "same" && marked(opts, row)) action = "mark";
     __emit(nativeStringify({ key, type, provider: inst.name, config: sconfig, action, props: sprops, deps: [...deps].sort(), options: opts, moveFrom, at: where() }));
     const cache = Object.create(null);
     const rec = new Proxy({}, {
