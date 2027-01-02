@@ -51,6 +51,7 @@ The state records each provider's folder, so `destroy` and `refresh` still reach
 - `name` matches `^[a-z][a-z0-9_]*$`. It is the first part of every type, read and resource key: `notes.note.Note`, `notes.note.Note:welcome`.
 - Type and read names have two parts, `<service>.<Name>`, because a program reaches them as `notes.note.Note(...)`.
 - Each field has a `type`: `string`, `number`, `boolean`, `list`, `map` or `object`.
+- A type may give `"timeouts": { "create": "30m", "update": "5m", "delete": "10m" }`, how long each operation may take, in whole numbers with units `h`, `m`, `s` or `ms`. A resource's `timeouts` option goes over it. Without either, a call has 20 minutes.
 
 The flags on a field are:
 
@@ -92,7 +93,7 @@ export async function read({ type, project, stage, config, args }) {
 - `destroy` is named for JavaScript, where `delete` is reserved.
 - A thrown `Error` fails the call with its message. Set its `name` to an `E_` code, such as `E_NOT_FOUND`, and steier reports that code.
 
-The driver may import other modules in its folder and nothing outside it. Each call runs in a new ajar sandbox that is closed before the call returns, so a driver keeps no state between calls. The sandbox has ajar's core platform (`console`, `URL`, `TextEncoder`, timers, `crypto.getRandomValues` and the like), `steier:http` and `steier:fs`. It has no other network or file access. A call may run for up to 20 minutes.
+The driver may import other modules in its folder and nothing outside it. Each call runs in a new ajar sandbox that is closed before the call returns, so a driver keeps no state between calls. The sandbox has ajar's core platform (`console`, `URL`, `TextEncoder`, timers, `crypto.getRandomValues` and the like), `steier:http` and `steier:fs`. It has no other network or file access. A call may run for up to 20 minutes, or for the type's timeout or the resource's `timeouts` option when one is set. A call past it stops, wherever it is, and fails with `E_TIMEOUT`.
 
 ## Idempotency
 

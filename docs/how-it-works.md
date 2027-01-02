@@ -76,7 +76,7 @@ Resource options add three changes that call no provider:
 ```text
  move     renamedFrom found the row under its old key. A round of its own, before anything else:
           the row takes the new key, keeps its gen, and other rows' deps and depGens follow it
- mark     only protect or retain changed: the row records it
+ mark     only protect, retain or timeouts changed: the row records it
  forget   a retained row left the program, or met a destroy: drop the row, name the physical ID
 ```
 
