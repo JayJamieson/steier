@@ -9,6 +9,7 @@ A project is a directory with `steier.json` and an entry module, `steier.js`. Th
 | `steier.provider(path, config)` | The provider in the folder at `path`, such as `steier.provider("./providers/slicer", { url: "/run/slicer.sock", token: steier.secret("slicer_token") })`. `path` is a string literal relative to the file that calls it, starting with `./` or `../`. Its types and reads hang off the result: `slicer.vm.VM(...)`, `slicer.groups.getGroup(...)`. `config` is passed to every call, and may hold secret handles where the provider's schema allows them. |
 | `steier.secret(name)` | A handle to a secret, never its value. Only props marked `secretOk` or `secret` take it, alone or inside a template string. The value comes from `STEIER_SECRET_<NAME>` or from `steier secret set <name>`. |
 | `steier.asset(path)` | A file in the project, as `{ path, hash }`. Pass it to a prop that copies files, such as `source` of `slicer.vm.File`. Editing the file changes the hash, so the resource updates. |
+| `steier.outputs(path, { stage })` | Another stack's outputs as of its last apply, as plain data, such as `steier.outputs("../core", { stage: steier.stage })`. `path` is the other project's directory from this one's, starting with `./` or `../`, or `"."` for this project. `stage` is always written: `steier.stage` for the stage being planned, or a stage's name such as `"prod"`. See "Other stacks". |
 | `steier.component(id, fn)` | Runs `fn` with `id/` prefixed to every resource ID declared inside it, and returns what `fn` returns. |
 | `steier.stage` | The stage name, such as `"dev"`. Plain data, safe to branch on. |
 
@@ -64,7 +65,23 @@ A read, such as `slicer.groups.getGroup({ name: "vm" })`, asks the provider abou
 
 ## Outputs
 
-Every `export` of `steier.js` is an output of the stack. `plan` and `apply` print them.
+Every `export` of `steier.js` is an output of the stack. `plan` and `apply` print them, and an apply that converges saves them in the stage's state, where other stacks read them. `steier status` shows them.
+
+## Other stacks
+
+```js
+const core = steier.outputs("../core", { stage: steier.stage })
+const web = slicer.vm.VM("web", { cpus: 1, ramGb: 2 })
+slicer.vm.File("env", { vm: web.hostname, path: "/etc/app.env", content: `DB=${core.dbIp}` })
+```
+
+- `steier.outputs` reads what the other stack's `steier.js` exported at its last apply, from its state, through the store its `steier.json` names. The values are known at plan: branch on them, compute with them, pass them to props.
+- `path` is read from this project's directory. `steier.outputs(".", { stage: "prod" })` is this project's prod, read from its dev.
+- The plan lists each stack it reads and the outputs it uses, and pins each one. A saved plan is `E_PLAN_STALE` when one of them has changed by apply. An output it doesn't use can change freely.
+- `E_STACK_GONE`: there is no project at the path, it has no such stage, or nothing is deployed there, never applied or destroyed. Apply it first. `E_OUTPUT_MISSING`: it has no output of that name, at the line that reads it. The message lists the ones it has. `E_STACK_CYCLE`: two stacks read each other, directly or through others, or a stack reads its own stage. Move what they share into a third.
+- An apply records this stage as a consumer in each stack it reads, with the outputs it uses, before it changes anything. A stack can't stop exporting an output a consumer uses, or be destroyed or `stage rm`ed while it has consumers: `E_HAS_CONSUMERS`, naming them. Once the consumer stops reading an output and applies, or is destroyed, its record goes.
+- An output that holds a secret handle is not passed to another stack: reading it is `E_SECRET_OUTPUT`. Set the secret in the reading stack too, with `steier secret set`, and use `steier.secret`. The other outputs of that stack read as usual.
+- Nothing else coordinates stacks. A consumer sees a changed output as ordinary changes at its next plan. Applying stacks in order, and never two at once, is CI's job.
 
 ## Rules the planner enforces
 
@@ -76,7 +93,7 @@ Every `export` of `steier.js` is an output of the stack. `plan` and `apply` prin
 | `E_NO_SUCH_ATTR` | The type has no such output. |
 | `E_ID_DERIVED` | A resource ID is built from a resource output. |
 | `E_DUPLICATE_KEY` | Two resources share a key. |
-| `E_OPTION` | A resource's options name an option there is not, or give one in another form. |
+| `E_OPTION` | A resource's options name an option there is not, or give one in another form. `steier.outputs` without its stage, or with a path or stage not in its form. |
 | `E_RENAME` | A `renamedFrom` cannot move its row: both keys have one, the old key is still declared, or two resources name it. |
 | `E_PROTECTED` | A plan, destroy or `stage rm` would delete or replace a protected resource. |
 | `E_ADOPT` | An `adopt` names a physical ID another row of the stage already has. Use `renamedFrom` instead. |
@@ -86,11 +103,16 @@ Every `export` of `steier.js` is an output of the stack. `plan` and `apply` prin
 | `E_SECRET_OP` | A secret handle was used in an operation other than joining text. |
 | `E_SECRET_BRANCH` | The program branched on a secret handle. |
 | `E_NONDETERMINISTIC` | The program read the clock or `Math.random`. A fixed `new Date(...)` is fine. |
+| `E_STACK_GONE` | `steier.outputs` names a project or stage that is not there, or has nothing deployed. Apply it first. |
+| `E_OUTPUT_MISSING` | `steier.outputs` has no output of the name read. |
+| `E_STACK_CYCLE` | Two stacks read each other's outputs, or a stack reads its own stage. Move what they share into a third. |
+| `E_HAS_CONSUMERS` | A plan drops an output another stack uses, or a destroy or `stage rm` meets a stack another reads. Change that stack first. |
+| `E_SECRET_OUTPUT` | Another stack's output holds a secret handle. Set the secret in this stack and use `steier.secret`. |
 | `E_ASSET_MISSING` | `steier.asset` names a file that does not exist in the project. |
 | `E_PROGRAM` | The program wrote to a resource's outputs, or called `steier.provider` indirectly. |
 | `E_TIMEOUT` | At apply: a create, update or delete ran past its timeout. Apply again, or raise `timeouts`. |
-| `E_PLAN_STALE` | `apply --plan`: the program, a provider or the state changed since the plan. |
-| `E_STATE_CONFLICT` | Another run wrote the stage's state since this run read it. |
+| `E_PLAN_STALE` | `apply --plan`: the program, a provider, the state or another stack's output the plan used changed since the plan. |
+| `E_STATE_CONFLICT` | Another run wrote the stage's state since this run read it, and changed more than `consumers` or `lease.abort` (see "Writers without the lock" in `docs/stores.md`). |
 | `E_LOCK_LOST` | Another run took over this run's lease on a shared store, or the lease expired before this run could renew it. The run stops, and the next apply adopts the change in flight by its tag. |
 
 ## Providers
