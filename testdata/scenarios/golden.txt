@@ -318,3 +318,12 @@
 == 65-component-name-clash
    expect: LOAD ERROR E_PROVIDER_LOAD: the component site.page has the name of the service of site.page.Page. 
    LOAD ERROR E_PROVIDER_LOAD site/components.js: the component site.page has the name of a service of site, as in site.page.Page. Give one of them another name
+== 66-provider-no-config
+   expect: E_PROVIDER_NO_CONFIG at line 4: web offers only components, so config is refused, even {}. 
+      create  fake.s3.Bucket:ok/bucket props={}  (web/components.js:2)
+      E_PROVIDER_NO_CONFIG at steier.js:4: provider web offers only components, and takes no config. Call steier.provider with its source alone
+== 67-provider-needs-config
+   expect: with url, a page is declared; without it a component using only the fake works, and one declaring site.page.Page is E_PROVIDER_NEEDS_CONFIG at site/components.js:5. 
+      create  site.page.Page:configured/page props={"title":"A"}  (site/components.js:5)
+      create  fake.dns.Record:old/record props={"name":"old","value":"new"}  (site/components.js:2)
+      E_PROVIDER_NEEDS_CONFIG at site/components.js:5: site.page.Page needs config url of provider site, which steier.provider was not given
