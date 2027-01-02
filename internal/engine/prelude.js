@@ -553,17 +553,30 @@
   const fits = (want, got) => want === "any" || got === undefined || got === want || (objectKinds.includes(want) && objectKinds.includes(got));
   const described = { string: "a string", number: "a number", boolean: "true or false", list: "a list", map: "an object", object: "an object" };
   const givenAs = { ...described, null: "null", function: "a function", symbol: "a symbol", bigint: "a bigint" };
-  // checkType ends the pass when the prop k of type is given a value known
-  // not to fit its schema.
-  function checkType(type, k, ps, v) {
+  // checkType ends the pass when the prop of type at path, such as tags[1]
+  // or config.port, is given a value known not to fit its schema field ps.
+  // It checks each element of a list whose field has an of, and each
+  // member of an object whose field has fields, as far as they are known.
+  function checkType(type, path, ps, v) {
+    if (!ps.type) return;
     const got = kindOf(v);
-    if (fits(ps.type, got)) return;
     const i = lab(v);
-    const given = i?.kind === "pending" ? `${i.ref}, ${givenAs[got] ?? got} known after apply` : givenAs[got] ?? got;
-    const fix = i?.kind === "join"
-      ? `pass ${described[ps.type]}. A template or a + with text makes a string, also around a value known after apply`
-      : got === "null" ? `pass ${described[ps.type]}, or leave ${k} out` : `pass ${described[ps.type]}`;
-    fail("E_PROP_TYPE", `${type}.${k} takes ${described[ps.type]}, and it is given ${given}`, undefined, fix);
+    if (!fits(ps.type, got)) {
+      const given = i?.kind === "pending" ? `${i.ref}, ${givenAs[got] ?? got} known after apply` : givenAs[got] ?? got;
+      const fix = i?.kind === "join"
+        ? `pass ${described[ps.type]}. A template or a + with text makes a string, also around a value known after apply`
+        : got === "null" && !path.endsWith("]") ? `pass ${described[ps.type]}, or leave ${path} out` : `pass ${described[ps.type]}`;
+      fail("E_PROP_TYPE", `${type}.${path} takes ${described[ps.type]}, and it is given ${given}`, undefined, fix);
+    }
+    const known = i ? (i.kind === "known" ? i.value : undefined) : v;
+    if (ps.type === "list" && ps.of && Array.isArray(known)) {
+      known.forEach((x, n) => checkType(type, `${path}[${n}]`, ps.of, x));
+    }
+    if (ps.type === "object" && ps.fields && isObj(known) && !Array.isArray(known)) {
+      for (const k of Object.keys(known)) {
+        if (Object.hasOwn(ps.fields, k) && known[k] !== undefined) checkType(type, `${path}.${k}`, ps.fields[k], known[k]);
+      }
+    }
   }
 
   const declared = new Set();

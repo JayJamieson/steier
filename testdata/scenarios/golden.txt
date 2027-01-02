@@ -508,3 +508,14 @@
    expect: complete. The default export's members are outputs beside the named export stage: arn pending, and name known from its echo. 
       create  fake.s3.Bucket:a props={"name":"a"}  (steier.js:3)
       complete, outputs={"outputs":{"stage":"dev","arn":{"$pending":"fake.s3.Bucket:a.arn"},"name":"a"},"deps":["fake.s3.Bucket:a"]}
+== 93-prop-type-member
+   expect: E_PROP_TYPE at line 6 naming config.port, a string for a number. a and b pass: pending outputs of the member's type, a read's result known after apply and an element of a list with no of fit. 
+      create  app.svc.Thing:a props={"tags":["x"],"config":{"host":"h","port":80,"ports":[1,2]}}  (steier.js:3)
+      create  app.svc.Thing:b deps=app.svc.Thing:a props={"tags":[{"$pending":"app.svc.Thing:a.name"},"y"],"config":{"host":{"$pending":"app.svc.Thing:a.name"},"port":{"$pending":"app.svc.Thing:a.port"},"extra":true},"any":[1,"two",{"$pending":"read:app.svc.lookup({\"name\":{\"$pending\":\"app.svc.Thing:a.name\"}})"}]}  (steier.js:5)
+      E_PROP_TYPE at steier.js:6: app.svc.Thing.config.port takes a number, and it is given a string
+        fix: pass a number
+== 94-prop-type-element
+   expect: E_PROP_TYPE at line 4 naming config.ports[1]: a's port is a number, but the text around it makes a string. 
+      create  app.svc.Thing:a props={"tags":["x"]}  (steier.js:3)
+      E_PROP_TYPE at steier.js:4: app.svc.Thing.config.ports[1] takes a number, and it is given a string
+        fix: pass a number. A template or a + with text makes a string, also around a value known after apply

@@ -40,7 +40,7 @@ var catalog = []Entry{
 		Fix: "use one of the names the message lists"},
 	{Code: "E_MISSING_PROP", When: "A declaration leaves out a prop the schema marks `required`, or gives it `undefined`.",
 		Fix: "add the props the message lists"},
-	{Code: "E_PROP_TYPE", When: "A prop is given a value known at plan not to be its schema's type: a literal, text joined around a value known after apply, or an output of another type. A value known only after apply whose type the plan does not know fits any prop.",
+	{Code: "E_PROP_TYPE", When: "A prop, or an element or member of one that its schema describes with `of` or `fields`, is given a value known at plan not to be its schema's type: a literal, text joined around a value known after apply, or an output of another type. A value known only after apply whose type the plan does not know fits any prop.",
 		Fix: "pass a value of the type the message names"},
 	{Code: "E_NO_SUCH_ATTR", When: "The type has no such output.",
 		Fix: "read one of the outputs the message lists"},
