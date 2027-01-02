@@ -145,9 +145,14 @@ func TestComponentRules(t *testing.T) {
 		{`export function StaticSite(id, args, self) {}`, `steier.provider("./site").StaticSite("a", {}, {})`, "E_PROGRAM", "steier.js:1", "takes an ID and one object of arguments"},
 		{`export function StaticSite(id, args, self) { const f = steier.provider; f("./x") }`, program, "E_PROGRAM", "site/components.js:1", "call steier.provider directly"},
 		{`export function StaticSite(id, args, self) { self.Other("x", {}) }`, program, "E_UNKNOWN_TYPE", "site/components.js:1", "site has no type, read or component Other"},
+		{`export function StaticSite(id, args, self) { self.page.count() }`, program, "E_PROVIDER_NEEDS_CONFIG", "site/components.js:1", "site.page.count needs config url"},
 	} {
 		dir := t.TempDir()
-		writeFiles(t, dir, map[string]string{"steier.js": c.program, "site/schema.json": siteSchema, "site/components.js": c.components})
+		schema := siteSchema
+		if strings.Contains(c.components, "count") {
+			schema = `{"name":"site","config":{"url":{"type":"string","required":true}},"types":{},"reads":{"page.count":{}}}`
+		}
+		writeFiles(t, dir, map[string]string{"steier.js": c.program, "site/schema.json": schema, "site/components.js": c.components})
 		proj, err := e.Load(ctx, dir, "dev")
 		if err != nil {
 			t.Fatal(err)

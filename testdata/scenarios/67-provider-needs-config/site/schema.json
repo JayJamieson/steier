@@ -1,0 +1,8 @@
+{
+  "name": "site",
+  "config": { "url": { "type": "string", "required": true }, "region": { "type": "string" } },
+  "types": {
+    "page.Page": { "props": { "title": { "type": "string" } }, "outputs": { "url": { "type": "string" } } }
+  },
+  "reads": { "page.count": {} }
+}

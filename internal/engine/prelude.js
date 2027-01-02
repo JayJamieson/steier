@@ -490,8 +490,17 @@
 
   function provider(name, config) {
     if (!Object.hasOwn(PROVIDERS, name)) fail("E_UNKNOWN_PROVIDER", `no provider ${name}. There are ${Object.keys(PROVIDERS).sort().join(", ")}`);
+    const sc = PROVIDERS[name];
+    if (config !== undefined && Object.keys(sc.types ?? {}).length === 0 && Object.keys(sc.reads ?? {}).length === 0) {
+      fail("E_PROVIDER_NO_CONFIG", `provider ${name} offers only components, and takes no config. Call steier.provider with its source alone`);
+    }
     const inst = { name, config: config ?? {} };
-    const fields = PROVIDERS[name].config ?? {};
+    const fields = sc.config ?? {};
+    // Without a field it requires, the instance offers only its components.
+    const needs = (full) => {
+      const missing = Object.keys(fields).filter((k) => fields[k].required && inst.config[k] === undefined);
+      if (missing.length) fail("E_PROVIDER_NEEDS_CONFIG", `${full} needs config ${missing.join(", ")} of provider ${name}, which steier.provider was not given`);
+    };
     for (const k of Object.keys(inst.config)) {
       const f = fields[k];
       if (!f) fail("E_UNKNOWN_PROP", `provider ${name} has no config ${k}. It has ${Object.keys(fields).join(", ") || "none"}`);
@@ -513,8 +522,9 @@
           get(t2, typeName) {
             if (typeof typeName === "symbol") return undefined;
             const full = `${name}.${svc}.${typeName}`;
-            if (typeSchema(full)) return (id, props, options) => declare(inst, full, id, props, options);
+            if (typeSchema(full)) return (id, props, options) => { needs(full); return declare(inst, full, id, props, options); };
             if (readSchema(full)) return (args) => {
+              needs(full);
               // Secret handles in the config or args pass to the provider,
               // which resolves them. Only a pending value defers the read.
               const sconfig = ser(inst.config, new Set());
