@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"sync"
 	"testing"
+
+	"github.com/JayJamieson/steier/internal/provider"
 )
 
 // TestFileStoreWritersLoseNothing runs writers that read, change and write
@@ -88,7 +90,7 @@ func TestLocalStoreForeignWriters(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a consumer record while the run holds the lock = %v", err)
 	}
-	if err := run.Record(ctx, "a", &Row{}, "providers/x"); err != nil {
+	if err := run.Record(ctx, "a", &Row{}, provider.LocalOrigin("providers/x")); err != nil {
 		t.Fatalf("the run's save after the record = %v", err)
 	}
 	if !lock.AbortRequested() {

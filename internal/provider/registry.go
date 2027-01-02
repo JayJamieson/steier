@@ -3,39 +3,40 @@
 package provider
 
 import (
-	"fmt"
 	"sort"
 )
 
 // Registry holds the providers one run uses, by name, with the folder each
-// was loaded from.
+// was loaded from and where that folder came from.
 type Registry struct {
 	byName map[string]entry
 }
 
 type entry struct {
-	p   Provider
-	dir string
+	p      Provider
+	dir    string
+	origin Origin
 }
 
 // NewRegistry returns an empty registry.
 func NewRegistry() *Registry { return &Registry{byName: map[string]entry{}} }
 
-// Register adds p, loaded from dir, under its schema's name. Registering the
-// same name from the same dir again does nothing. Two folders with one name
-// are an error.
-func (r *Registry) Register(p Provider, dir string) error {
+// Register adds p, loaded from the folder dir, which came from origin,
+// under its schema's name. Registering the same name from the same origin
+// again does nothing. Two origins of one name are two versions of it, and
+// E_PROVIDER_VERSION_CONFLICT.
+func (r *Registry) Register(p Provider, dir string, origin Origin) error {
 	s := p.Schema()
 	if err := s.Check(); err != nil {
 		return err
 	}
 	if have, ok := r.byName[s.Name]; ok {
-		if have.dir == dir {
+		if have.origin.Key() == origin.Key() {
 			return nil
 		}
-		return fmt.Errorf("two providers are named %s: %s and %s", s.Name, have.dir, dir)
+		return Errorf("E_PROVIDER_VERSION_CONFLICT", "two versions of provider %s: %s and %s. Name one source for it everywhere in the stage", s.Name, have.origin, origin)
 	}
-	r.byName[s.Name] = entry{p, dir}
+	r.byName[s.Name] = entry{p, dir, origin}
 	return nil
 }
 
@@ -47,6 +48,9 @@ func (r *Registry) Lookup(name string) (Provider, bool) {
 
 // Dir returns the folder the named provider was loaded from.
 func (r *Registry) Dir(name string) string { return r.byName[name].dir }
+
+// Origin returns where the named provider's folder came from.
+func (r *Registry) Origin(name string) Origin { return r.byName[name].origin }
 
 // Names returns the registered names, sorted.
 func (r *Registry) Names() []string {

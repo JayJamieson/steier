@@ -153,7 +153,7 @@ func TestStoreLease(t *testing.T) {
 	if _, _, err := lockStage(t, b); !errors.Is(err, state.ErrLocked) || !strings.Contains(err.Error(), first.String()) {
 		t.Errorf("a second checkout's Lock = %v, want it to name %s", err, first)
 	}
-	if err := sa.Record(ctx, "a", &state.Row{}, "providers/x"); err != nil {
+	if err := sa.Record(ctx, "a", &state.Row{}, provider.LocalOrigin("providers/x")); err != nil {
 		t.Fatal(err)
 	}
 	if err := la.Close(); err != nil {

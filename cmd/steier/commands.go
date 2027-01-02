@@ -98,16 +98,16 @@ func (s *session) loadRecorded() error {
 }
 
 func (s *session) addRecorded() error {
-	for name, dir := range s.state.ProviderDirs() {
+	for name, origin := range s.state.ProviderOrigins() {
 		if _, ok := s.runner.Providers.Lookup(name); ok {
 			continue
 		}
-		abs := filepath.Join(s.ws.Dir, filepath.FromSlash(dir))
+		abs := filepath.Join(s.ws.Dir, filepath.FromSlash(origin.Dir))
 		p, err := jsdriver.Load(abs)
 		if err != nil {
-			return fmt.Errorf("provider %s, recorded in the state at %s: %w", name, dir, err)
+			return fmt.Errorf("provider %s, recorded in the state at %s: %w", name, origin, err)
 		}
-		if err := s.runner.Providers.Register(p, abs); err != nil {
+		if err := s.runner.Providers.Register(p, abs, origin); err != nil {
 			return err
 		}
 	}

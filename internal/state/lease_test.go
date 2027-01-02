@@ -81,7 +81,7 @@ func TestLeaseLocksAndAborts(t *testing.T) {
 	if la.AbortRequested() {
 		t.Error("the holder saw the abort before it touched the store")
 	}
-	if err := sa.Record(ctx, "a", &Row{}, "providers/x"); err != nil {
+	if err := sa.Record(ctx, "a", &Row{}, provider.LocalOrigin("providers/x")); err != nil {
 		t.Fatalf("a save after an abort = %v", err)
 	}
 	if !la.AbortRequested() {
@@ -124,7 +124,7 @@ func TestLeaseConflictsOverARow(t *testing.T) {
 	}
 	defer la.Close()
 	store.edit(func(doc map[string]any) { doc["rows"] = map[string]any{"other": map[string]any{}} })
-	err = sa.Record(ctx, "a", &Row{}, "providers/x")
+	err = sa.Record(ctx, "a", &Row{}, provider.LocalOrigin("providers/x"))
 	if !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "changed more than its consumers and lease.abort") {
 		t.Errorf("a save over a foreign change = %v", err)
 	}
@@ -161,7 +161,7 @@ func TestLeaseTakenOver(t *testing.T) {
 		t.Errorf("Replaced = %+v, want the lease of %s", lb.Replaced, first)
 	}
 
-	err = sa.Record(ctx, "a", &Row{}, "providers/x")
+	err = sa.Record(ctx, "a", &Row{}, provider.LocalOrigin("providers/x"))
 	if !errors.Is(err, ErrLockLost) || provider.Code(err) != "E_LOCK_LOST" || !strings.Contains(err.Error(), "run "+sb.Lease.Holder+") took it over") {
 		t.Errorf("a save after the takeover = %v", err)
 	}
@@ -220,7 +220,7 @@ func TestTendLease(t *testing.T) {
 	if err := la.Lost(); !errors.Is(err, ErrLockLost) || !strings.Contains(err.Error(), "the store is down") {
 		t.Errorf("Lost after failed renewals = %v", err)
 	}
-	if err := sa.Record(ctx, "a", &Row{}, "providers/x"); !errors.Is(err, ErrLockLost) {
+	if err := sa.Record(ctx, "a", &Row{}, provider.LocalOrigin("providers/x")); !errors.Is(err, ErrLockLost) {
 		t.Errorf("a save after the lease was lost = %v", err)
 	}
 	store.setFail(nil)
