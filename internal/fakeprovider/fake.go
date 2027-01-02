@@ -50,7 +50,7 @@ var schema = provider.Schema{
 				{Name: "code", Type: provider.String},
 				{Name: "env", Type: provider.Map},
 				{Name: "bucket", Type: provider.String},
-				{Name: "dbUrl", Type: provider.String, Secret: true},
+				{Name: "dbUrl", Type: provider.String, Secret: true, WriteOnly: true},
 				{Name: "config", Type: provider.String},
 				{Name: "size", Type: provider.Number},
 			},
@@ -200,25 +200,81 @@ func (p *Provider) Apply(ctx context.Context, req provider.ApplyRequest) (provid
 		id = fmt.Sprintf("fake-%d", p.next)
 	}
 	name := req.Key[strings.LastIndexByte(req.Key, ':')+1:]
-	out := map[string]any{"arn": "arn:fake:" + id}
-	switch req.Type {
-	case "fake.s3.Bucket":
-		tags := props.Tags
-		if tags == nil {
-			tags = []string{}
-		}
-		out["name"], out["region"], out["port"], out["tags"] = props.Name, "us-east-1", 443, tags
-		out["endpoint"] = map[string]any{"host": name + ".s3.fake", "port": 443}
-	case "fake.lambda.Function":
-		out["url"] = "https://" + name + ".fn.fake/"
-	case "fake.dns.Record":
-		out = map[string]any{"fqdn": props.Name + ".fake."}
-	default:
-		return provider.ApplyResult{}, fmt.Errorf("fake: no type %s", req.Type)
+	out, err := outputsOf(req.Type, id, name, props.Name, props.Tags)
+	if err != nil {
+		return provider.ApplyResult{}, err
 	}
 	p.live[id] = &Resource{Type: req.Type, Tag: tag, Props: req.Props, Outputs: out, Secret: secret}
 	b, _ := json.Marshal(out)
 	return provider.ApplyResult{Physical: id, Outputs: b}, nil
+}
+
+func outputsOf(typ, id, name, propName string, tags []string) (map[string]any, error) {
+	out := map[string]any{"arn": "arn:fake:" + id}
+	switch typ {
+	case "fake.s3.Bucket":
+		if tags == nil {
+			tags = []string{}
+		}
+		out["name"], out["region"], out["port"], out["tags"] = propName, "us-east-1", 443, tags
+		out["endpoint"] = map[string]any{"host": name + ".s3.fake", "port": 443}
+	case "fake.lambda.Function":
+		out["url"] = "https://" + name + ".fn.fake/"
+	case "fake.dns.Record":
+		out = map[string]any{"fqdn": propName + ".fake."}
+	default:
+		return nil, fmt.Errorf("fake: no type %s", typ)
+	}
+	return out, nil
+}
+
+// Add makes a resource of the type typ, such as "fake.s3.Bucket", with
+// props, as something steier did not make would be, and returns its
+// physical ID.
+func (p *Provider) Add(typ, props string) string {
+	var in struct {
+		Name string   `json:"name"`
+		Tags []string `json:"tags"`
+	}
+	if err := json.Unmarshal([]byte(props), &in); err != nil {
+		panic(err)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.next++
+	id := fmt.Sprintf("made-%d", p.next)
+	out, err := outputsOf(typ, id, id, in.Name, in.Tags)
+	if err != nil {
+		panic(err)
+	}
+	p.live[id] = &Resource{Type: typ, Props: json.RawMessage(props), Outputs: out}
+	return id
+}
+
+// Import reports what is live under req.Physical, with its props but those
+// the schema marks writeOnly, as a platform that never gives them back
+// would.
+func (p *Provider) Import(ctx context.Context, req provider.ImportRequest) (provider.ImportResult, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.record("import " + req.Key)
+	r := p.live[req.Physical]
+	if r == nil || r.Type != req.Type {
+		return provider.ImportResult{}, provider.Errorf("E_NOT_FOUND", "fake: no %s %s", req.Type, req.Physical)
+	}
+	var props map[string]json.RawMessage
+	if err := json.Unmarshal(r.Props, &props); err != nil {
+		return provider.ImportResult{}, err
+	}
+	t, _ := p.schema.TypeOf(req.Type)
+	for _, f := range t.Props {
+		if f.WriteOnly {
+			delete(props, f.Name)
+		}
+	}
+	pb, _ := json.Marshal(props)
+	ob, _ := json.Marshal(r.Outputs)
+	return provider.ImportResult{Physical: req.Physical, Props: pb, Outputs: ob}, nil
 }
 
 func (p *Provider) Refresh(ctx context.Context, req provider.RefreshRequest) (provider.RefreshResult, error) {
@@ -280,8 +336,8 @@ func (p *Provider) Tamper(physical, output string, value any) {
 	p.live[physical].Outputs[output] = value
 }
 
-// Calls returns the Apply and Delete calls made so far, as "op key", in the
-// order they ran, failed ones included.
+// Calls returns the Apply, Delete and Import calls made so far, as "op
+// key", in the order they ran, failed ones included.
 func (p *Provider) Calls() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()

@@ -7,17 +7,20 @@
 //
 // Every call runs in a fresh sandbox that is closed before the call returns,
 // so no state leaks from one resource to the next. The driver exports four
-// async functions, each taking one object:
+// async functions, each taking one object, and may export a fifth:
 //
 //	apply({ op, type, key, tag, project, stage, config, props, prior })
 //	    → { physical, outputs }
 //	refresh({ type, key, tag, project, stage, prior }) → { exists, drift, outputs }
 //	destroy({ type, key, tag, project, stage, prior }) → anything
 //	read({ type, project, stage, config, args }) → any JSON value
+//	import({ type, key, tag, project, stage, config, physical })
+//	    → { physical, props, outputs }
 //
 // prior is { physical, config, props, outputs } as the state recorded it,
 // or null for a create. destroy is named for JavaScript, where delete is a
-// reserved word. The driver reaches the world through steier:http and
+// reserved word. import is one too, so a driver exports it with
+// export { importThing as import }. A driver without it cannot adopt. The driver reaches the world through steier:http and
 // steier:fs, whose Go functions run off the sandbox's owner goroutine and
 // resolve promises.
 //
@@ -38,6 +41,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"github.com/JayJamieson/ajar/platform"
 	"github.com/JayJamieson/ajar/sandbox"
@@ -142,6 +146,29 @@ func (d *driver) Read(ctx context.Context, req provider.ReadRequest) (json.RawMe
 	var out json.RawMessage
 	err := d.call(ctx, req.Env, "read", in, &out)
 	return out, err
+}
+
+func (d *driver) Import(ctx context.Context, req provider.ImportRequest) (provider.ImportResult, error) {
+	in := struct {
+		where
+		Type     string          `json:"type"`
+		Key      string          `json:"key"`
+		Tag      string          `json:"tag"`
+		Config   json.RawMessage `json:"config"`
+		Physical string          `json:"physical"`
+	}{at(req.Env), req.Type, req.Key, req.Env.Tag(req.Key), req.Config, req.Physical}
+	var out provider.ImportResult
+	if err := d.call(ctx, req.Env, "import", in, &out); err != nil {
+		// ajar says an export is missing only in its message.
+		if strings.Contains(err.Error(), `has no exported function "import"`) {
+			return out, provider.Errorf("E_NO_IMPORT", "provider %s cannot adopt: its driver exports no import", d.name)
+		}
+		return out, err
+	}
+	if out.Physical == "" {
+		out.Physical = req.Physical
+	}
+	return out, nil
 }
 
 // call runs fn from the folder's entry module in a fresh sandbox, closed
