@@ -359,7 +359,7 @@ func (e *Engine) Load(ctx context.Context, dir, stage string) (*Project, error) 
 			}
 			opened[src] = p
 		}
-		if err := proj.Providers.Register(p, pdir); err != nil {
+		if err := proj.Providers.Register(p, pdir, provider.LocalOrigin(src.Dir)); err != nil {
 			return nil, fmt.Errorf("%s: %w", r.At, err)
 		}
 		proj.names[r.At] = p.Schema().Name

@@ -59,7 +59,7 @@ func TestInitAndStages(t *testing.T) {
 	ctx := context.Background()
 	prod, _ := w2.Stage("prod")
 	s, _ := prod.Load(ctx)
-	if err := s.Record(ctx, "a", &Row{Type: "t"}, "providers/x"); err != nil {
+	if err := s.Record(ctx, "a", &Row{Type: "t"}, provider.LocalOrigin("providers/x")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := w2.RemoveStage(ctx, "prod", false); err == nil || provider.Code(err) != "" {
@@ -84,19 +84,19 @@ func TestGenerations(t *testing.T) {
 	ctx := context.Background()
 	st, _ := w.Stage("dev")
 	s, _ := st.Load(ctx)
-	_ = s.Record(ctx, "vm", &Row{}, "providers/x")
-	_ = s.Record(ctx, "file", &Row{Deps: []string{"vm"}}, "providers/x")
-	_ = s.Record(ctx, "vm", &Row{}, "providers/x")
+	_ = s.Record(ctx, "vm", &Row{}, provider.LocalOrigin("providers/x"))
+	_ = s.Record(ctx, "file", &Row{Deps: []string{"vm"}}, provider.LocalOrigin("providers/x"))
+	_ = s.Record(ctx, "vm", &Row{}, provider.LocalOrigin("providers/x"))
 	if s.Get("vm").Gen != 1 || s.Get("file").DepGens["vm"] != 1 {
 		t.Errorf("an update changed the generation: vm %+v file %+v", s.Get("vm"), s.Get("file"))
 	}
 	_ = s.Drop(ctx, "vm")
-	_ = s.Record(ctx, "vm", &Row{}, "providers/x")
+	_ = s.Record(ctx, "vm", &Row{}, provider.LocalOrigin("providers/x"))
 	if s.Get("vm").Gen == s.Get("file").DepGens["vm"] {
 		t.Error("a recreated row kept its generation")
 	}
 	again, _ := st.Load(ctx)
-	if again.Get("vm").Gen != s.Get("vm").Gen || again.LastGen != 3 || again.ProviderDirs()[""] != "providers/x" {
+	if again.Get("vm").Gen != s.Get("vm").Gen || again.LastGen != 3 || again.ProviderOrigins()[""].Dir != "providers/x" {
 		t.Errorf("state did not survive a reload: %+v", again)
 	}
 }
@@ -134,10 +134,10 @@ func TestConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 	second, _ := loadState(ctx, store)
-	if err := first.Record(ctx, "a", &Row{}, "providers/x"); err != nil {
+	if err := first.Record(ctx, "a", &Row{}, provider.LocalOrigin("providers/x")); err != nil {
 		t.Fatal(err)
 	}
-	err = second.Record(ctx, "b", &Row{}, "providers/x")
+	err = second.Record(ctx, "b", &Row{}, provider.LocalOrigin("providers/x"))
 	if !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "another run wrote this stage's state") {
 		t.Fatalf("the second writer = %v", err)
 	}
@@ -231,7 +231,7 @@ func TestConfiguredStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Record(ctx, "a", &Row{}, "providers/x"); err != nil {
+	if err := s.Record(ctx, "a", &Row{}, provider.LocalOrigin("providers/x")); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(stores["prod"].data), `"a"`) {
@@ -321,8 +321,8 @@ func TestMoveKeepsGenerationsAndDependents(t *testing.T) {
 	ctx := context.Background()
 	st, _ := w.Stage("dev")
 	s, _ := st.Load(ctx)
-	_ = s.Record(ctx, "old", &Row{}, "providers/x")
-	_ = s.Record(ctx, "file", &Row{Deps: []string{"old"}}, "providers/x")
+	_ = s.Record(ctx, "old", &Row{}, provider.LocalOrigin("providers/x"))
+	_ = s.Record(ctx, "file", &Row{Deps: []string{"old"}}, provider.LocalOrigin("providers/x"))
 	before := s.Get("file")
 	if err := s.Move(ctx, "old", "new"); err != nil {
 		t.Fatal(err)
@@ -343,5 +343,32 @@ func TestMoveKeepsGenerationsAndDependents(t *testing.T) {
 	again, _ := st.Load(ctx)
 	if again.Get("new") == nil || again.Get("old") != nil {
 		t.Error("the move was not saved")
+	}
+}
+
+func TestProvidersRecordedAsFoldersStillLoad(t *testing.T) {
+	ctx := context.Background()
+	store := fileStore{filepath.Join(t.TempDir(), "state.json")}
+	old := `{"version":1,"lastGen":1,"rows":{"a":{"type":"x.t.T","provider":"x","gen":1}},"providers":{"x":"providers/x"}}`
+	if _, err := store.Write(ctx, []byte(old), ""); err != nil {
+		t.Fatal(err)
+	}
+	s, err := loadState(ctx, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.ProviderOrigins()["x"]; got != provider.LocalOrigin("providers/x") {
+		t.Fatalf("origin = %+v", got)
+	}
+	remote := provider.Origin{Source: "github.com/acme/infra/y@v1", Commit: "c0ffee", SHA256: "5eed"}
+	if err := s.Record(ctx, "b", &Row{Type: "y.t.T", Provider: "y"}, remote); err != nil {
+		t.Fatal(err)
+	}
+	again, err := loadState(ctx, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o := again.ProviderOrigins(); o["x"].Dir != "providers/x" || o["y"] != remote {
+		t.Errorf("origins after a save = %+v", o)
 	}
 }
