@@ -62,7 +62,7 @@ func TestInitAndStages(t *testing.T) {
 	if err := s.Record(ctx, "a", &Row{Type: "t"}, provider.LocalOrigin("providers/x")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w2.RemoveStage(ctx, "prod", false); err == nil || provider.Code(err) != "" {
+	if _, err := w2.RemoveStage(ctx, "prod", false); provider.Code(err) != "E_STAGE_NOT_EMPTY" {
 		t.Errorf("RemoveStage without --force of a stage holding resources = %v", err)
 	}
 	if err := s.Put(ctx, "a", &Row{Type: "t", Protect: true}); err != nil {

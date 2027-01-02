@@ -122,7 +122,7 @@ func Open(dir string) (*Workspace, error) {
 	}
 	b, err := os.ReadFile(filepath.Join(abs, ProjectFile))
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("%s is not a steier project (no %s): run steier init", abs, ProjectFile)
+		return nil, provider.Errorf("E_NO_PROJECT", "%s is not a steier project (no %s): run steier init", abs, ProjectFile)
 	}
 	if err != nil {
 		return nil, err
@@ -148,7 +148,7 @@ func (w *Workspace) save() error {
 // Stage opens a stage the project has.
 func (w *Workspace) Stage(name string) (*Stage, error) {
 	if !slices.Contains(w.Project.Stages, name) {
-		return nil, fmt.Errorf("project %s has no stage %s (it has %s). steier stage new %s creates it",
+		return nil, provider.Errorf("E_STAGE_UNKNOWN", "project %s has no stage %s (it has %s). steier stage new %s creates it",
 			w.Project.Name, name, strings.Join(w.Project.Stages, ", "), name)
 	}
 	return &Stage{Name: name, Project: w.Project.Name, ws: w, dir: filepath.Join(w.Dir, Dir, "stages", name)}, nil
@@ -198,7 +198,7 @@ func (w *Workspace) RemoveStage(ctx context.Context, name string, force bool) (f
 		if len(protected) > 0 {
 			return 0, provider.Errorf("E_PROTECTED", "stage %s holds %d resource(s), and %s is protected, so steier destroy refuses it. --force forgets them all and deletes nothing", name, n, strings.Join(protected, ", "))
 		}
-		return 0, fmt.Errorf("stage %s holds %d resource(s). steier destroy --stage %s deletes them first, or --force forgets them and deletes nothing", name, n, name)
+		return 0, provider.Errorf("E_STAGE_NOT_EMPTY", "stage %s holds %d resource(s). steier destroy --stage %s deletes them first, or --force forgets them and deletes nothing", name, n, name)
 	}
 	for _, r := range s.StackReads() {
 		if err := w.Stacks(name).Release(ctx, r.Path, r.Stage); err != nil {

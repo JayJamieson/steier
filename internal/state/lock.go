@@ -13,10 +13,12 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/JayJamieson/steier/internal/provider"
 )
 
 // ErrLocked reports that another run holds the stage's lock.
-var ErrLocked = errors.New("another run holds the stage lock")
+var ErrLocked = provider.Errorf("E_LOCKED", "another run holds the stage lock")
 
 // Lock is a held stage lock. With the local state file it is a flock on
 // .steier/stages/<stage>/lock, which the system releases if the process

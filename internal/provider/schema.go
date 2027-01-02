@@ -299,7 +299,7 @@ func (s Schema) Check() error {
 	codes := func(where string, list []string) error {
 		for _, c := range list {
 			if !codeName.MatchString(c) {
-				return fmt.Errorf("schema: %stransient code %q is not an error code, such as \"E_RATE_LIMITED\"", where, c)
+				return fmt.Errorf("schema: %stransient code %q is not an error code: E_ and then capital letters, digits and underscores", where, c)
 			}
 		}
 		return nil
