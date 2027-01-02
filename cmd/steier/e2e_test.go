@@ -509,3 +509,43 @@ slicer.vm.VM("store", { cpus: 1, ramGb: 1 }, { retain: true, renamedFrom: "slice
 		t.Errorf("destroy left rows %v, or the store VM has no physical ID:\n%s", e.rows(), r.stdout)
 	}
 }
+
+// TestAdopt forgets a retained VM, takes it back by the physical ID the
+// plan printed, and applies a saved plan of the adoption.
+func TestAdopt(t *testing.T) {
+	fake := slicertest.Start(t, slicerToken)
+	e := &e2e{t: t, bin: buildSteier(t), dir: filepath.Join(t.TempDir(), "web"), journals: t.TempDir(),
+		env: []string{"STEIER_SECRET_SLICER_TOKEN=" + slicerToken}}
+	e.want(0, []string{"init"}, "initialized project web")
+	copySlicer(t, filepath.Join(e.dir, "providers", "slicer"))
+	head := `const slicer = steier.provider("./providers/slicer", { url: "` + fake.Socket + `", token: steier.secret("slicer_token") })
+`
+	e.write("steier.js", head+`slicer.vm.VM("cache", { cpus: 1, ramGb: 1 }, { retain: true })
+`)
+	e.want(0, []string{"apply", "--yes"}, "converged")
+	e.write("steier.js", head)
+	e.want(0, []string{"apply", "--yes"}, "/   slicer.vm.VM:cache  forgotten, left live as vm-1")
+
+	e.write("steier.js", head+`const cache = slicer.vm.VM("cache", { cpus: 1, ramGb: 1 }, { adopt: "vm-1" })
+export const ip = cache.ip
+`)
+	planFile := filepath.Join(t.TempDir(), "plan.json")
+	e.want(0, []string{"plan", "--out", planFile}, "<   slicer.vm.VM:cache", "takes over vm-1, changing nothing", "uncompared, taken from the program: cpus, ramGb", `"ip":"192.168.137.2"`)
+	e.want(0, []string{"apply", "--plan", planFile}, "<   slicer.vm.VM:cache  adopted vm-1", "converged")
+	e.want(0, []string{"apply", "--yes"}, "converged in 1 round(s)")
+	e.want(0, []string{"refresh", "--check"})
+	if len(fake.VMs()) != 1 {
+		t.Errorf("VMs = %v, want only vm-1", fake.VMs())
+	}
+
+	e.want(0, []string{"schema", "slicer.vm.VM"}, `"writeOnly": true`)
+	e.write("steier.js", head+`slicer.vm.File("hosts", { vm: "vm-1", path: "/etc/hosts", content: "" }, { adopt: "vm-1:/etc/hosts" })
+`)
+	e.want(1, []string{"plan"}, "E_NO_IMPORT", "Only slicer.vm.VM can, by its hostname")
+	e.write("steier.js", head+`slicer.vm.VM("cache", { cpus: 1, ramGb: 1 })
+`)
+	e.want(0, []string{"destroy", "--yes"}, "-   slicer.vm.VM:cache  done")
+	if len(fake.VMs()) != 0 {
+		t.Errorf("destroy left %v", fake.VMs())
+	}
+}
