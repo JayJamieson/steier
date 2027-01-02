@@ -71,6 +71,17 @@ For `examples/lab`:
 
 A change is ready when its props hold no `$pending` and none of its dependencies changes in the same round. Running apply again finds everything "same" and does nothing. A VM lost from the state is found again by its `steier=<project>/<stage>/<key>` tag.
 
+Resource options add three changes that call no provider:
+
+```text
+ move     renamedFrom found the row under its old key. A round of its own, before anything else:
+          the row takes the new key, keeps its gen, and other rows' deps and depGens follow it
+ mark     only protect or retain changed: the row records it
+ forget   a retained row left the program, or met a destroy: drop the row, name the physical ID
+```
+
+What leaves the program is decided once a pass is complete, before any change runs. A protected row among it, retained or not, stops the run with `E_PROTECTED`, and so does a replace of one in the pass. The row's flag counts, not the program's, so taking `protect` off is a deploy of its own. A moved row keeps what its provider made under the old key: a moved VM keeps the tag of its old key, so it is not found again by tag if lost from the state.
+
 ## Keeping apply honest
 
 ```text
@@ -78,7 +89,8 @@ A change is ready when its props hold no `$pending` and none of its dependencies
                       branches    = one set of (key → action) per preview path
  apply --plan p.json  fingerprint differs                        → E_PLAN_STALE, exit 1
                       a round's changes fit no approved branch   → incomplete, exit 3, prints the next plan
-                      (an approved replace also permits an update)
+                      (an approved replace also permits an update, and either a mark)
+                      a move is keyed by its old key, so a move and an update of the new key fit one branch
 ```
 
 At a terminal, `apply` without `--plan` shows the plan, asks, and then holds the run to what it showed in the same way.
@@ -86,7 +98,7 @@ At a terminal, `apply` without `--plan` shows the plan, asks, and then holds the
 ## Generations: a recreated thing reaches what depends on it
 
 ```text
- row.gen        bumps on create or replace, stays on update
+ row.gen        bumps on create or replace, stays on update and on a move
  row.depGens    each dependency's gen when this row was applied
 
  client VM replaced, Slicer reuses hostname vm-2  → client-env props are byte-identical
