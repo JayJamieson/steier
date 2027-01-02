@@ -5,6 +5,7 @@ package apply
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -293,12 +294,53 @@ func priorOf(row *state.Row) provider.Prior {
 	return provider.Prior{Physical: row.Physical, Config: row.Config, Props: row.Props, Outputs: row.Outputs}
 }
 
-func (r *Runner) delete(ctx context.Context, key string, row *state.Row) error {
+// limits bound one provider call: how long it may take, from the
+// resource's timeouts option, else its type's, else the provider's own.
+type limits struct {
+	op      string // create, update or delete
+	timeout time.Duration
+	written string // the timeout as the option or schema gave it
+}
+
+func limitsFor(p provider.Provider, typ, op string, opt provider.Timeouts) limits {
+	l := limits{op: op, written: opt.For(op)}
+	if t, ok := p.Schema().TypeOf(typ); ok && l.written == "" {
+		l.written = t.Timeouts.For(op)
+	}
+	if l.written != "" {
+		l.timeout, _ = provider.ParseDuration(l.written)
+	}
+	return l
+}
+
+// call runs fn within l. A call that runs past its timeout fails with
+// E_TIMEOUT. What it started stays where it got to, as after a crash, and
+// the next apply picks it up: a create finds its thing by tag.
+func (r *Runner) call(ctx context.Context, l limits, fn func(context.Context) error) error {
+	cctx, cancel := ctx, context.CancelFunc(func() {})
+	if l.timeout > 0 {
+		cctx, cancel = context.WithTimeout(ctx, l.timeout)
+	}
+	err := fn(cctx)
+	late := l.timeout > 0 && ctx.Err() == nil && errors.Is(cctx.Err(), context.DeadlineExceeded)
+	cancel()
+	if err != nil && late {
+		return provider.Errorf("E_TIMEOUT", "the %s ran past its timeout of %s. Apply again to pick up what it started, or raise the timeouts option", l.op, l.written)
+	}
+	return err
+}
+
+// delete deletes the recorded row within its delete timeout: the one opt
+// gives, else the type's.
+func (r *Runner) delete(ctx context.Context, key string, row *state.Row, opt provider.Timeouts) error {
 	p, err := r.providerFor(row.Provider)
 	if err != nil {
 		return err
 	}
-	if err := p.Delete(ctx, provider.DeleteRequest{Env: r.Engine.Env, Type: row.Type, Key: key, Prior: priorOf(row)}); err != nil {
+	err = r.call(ctx, limitsFor(p, row.Type, "delete", opt), func(ctx context.Context) error {
+		return p.Delete(ctx, provider.DeleteRequest{Env: r.Engine.Env, Type: row.Type, Key: key, Prior: priorOf(row)})
+	})
+	if err != nil {
 		return err
 	}
 	return r.State.Drop(ctx, key)
@@ -316,7 +358,7 @@ func (r *Runner) applyOne(ctx context.Context, d engine.Decl) error {
 		return err
 	}
 	if d.Action == engine.Replace && prior != nil {
-		if err := r.delete(ctx, d.Key, prior); err != nil {
+		if err := r.delete(ctx, d.Key, prior, d.Options.Timeouts); err != nil {
 			return fmt.Errorf("delete before replace: %w", err)
 		}
 		prior = nil
@@ -326,7 +368,11 @@ func (r *Runner) applyOne(ctx context.Context, d engine.Decl) error {
 		pr := priorOf(prior)
 		req.Op, req.Prior = provider.Update, &pr
 	}
-	out, err := p.Apply(ctx, req)
+	var out provider.ApplyResult
+	err = r.call(ctx, limitsFor(p, d.Type, string(req.Op), d.Options.Timeouts), func(ctx context.Context) (err error) {
+		out, err = p.Apply(ctx, req)
+		return err
+	})
 	if err != nil {
 		return err
 	}
@@ -351,7 +397,7 @@ func (r *Runner) leave(ctx context.Context, changes []Change, rows map[string]*s
 		if c.Action == engine.Forget {
 			err = r.State.Drop(ctx, c.Key)
 		} else {
-			err = r.delete(ctx, c.Key, rows[c.Key])
+			err = r.delete(ctx, c.Key, rows[c.Key], rows[c.Key].Timeouts)
 		}
 		if err != nil {
 			r.emit(Event{Kind: EventFailed, Key: c.Key, Action: c.Action, Err: firstLine(err)})
