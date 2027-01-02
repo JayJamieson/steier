@@ -40,8 +40,8 @@ var catalog = []Entry{
 		Fix: "add the props the message lists"},
 	{Code: "E_PROP_TYPE", When: "A prop is given a value known at plan not to be its schema's type: a literal, text joined around a value known after apply, or an output of another type. A value known only after apply whose type the plan does not know fits any prop.",
 		Fix: "pass a value of the type the message names"},
-	{Code: "E_NO_SUCH_ATTR", When: "The type has no such output.",
-		Fix: "read one of the outputs the message lists"},
+	{Code: "E_NO_SUCH_ATTR", When: "The type has no such output, or an object output or a read's result, whose schema declares its fields, has no such field.",
+		Fix: "read one of the outputs or fields the message lists"},
 	{Code: "E_ID_DERIVED", When: "A resource's or component's ID is built from a resource output.",
 		Fix: "key the resource by a literal, an index or a value known at plan"},
 	{Code: "E_DUPLICATE_KEY", When: "Two resources share a key.",
@@ -100,7 +100,7 @@ var catalog = []Entry{
 		Fix: "run steier refresh --write --stage {stage}, then plan again"},
 	{Code: "E_TIMEOUT", When: "At apply: a create, update or delete ran past its timeout.",
 		Fix: "apply again to pick up what it started, or raise the timeouts option"},
-	{Code: "E_READ", When: "A read, or a read of another stack's state, failed with no code of its own.",
+	{Code: "E_READ", When: "A read, or a read of another stack's state, failed with no code of its own, or a read returned a result that does not fit the `result` its schema declares.",
 		Fix: "the message says what failed; fix it and plan again"},
 
 	// Stages, state and locks.

@@ -874,6 +874,13 @@ func (e *Engine) read(ctx context.Context, proj *Project, r ReadReq) ReadResult 
 		}
 		return ReadResult{Error: &Failure{code, err.Error()}}
 	}
+	// The planner typed the result by the schema while it was pending, so
+	// the result has to fit it.
+	if rs, ok := p.Schema().ReadOf(r.Type); ok && rs.Result != nil {
+		if err := rs.Result.CheckResult(val); err != nil {
+			return ReadResult{Error: &Failure{"E_READ", fmt.Sprintf("%s returned a result its schema does not describe: %v", r.Type, err)}}
+		}
+	}
 	return ReadResult{Value: val}
 }
 

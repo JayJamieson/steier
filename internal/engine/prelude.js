@@ -188,6 +188,20 @@
 
   // fieldsOf is the fields of a pending object the schema describes.
   const fieldsOf = (info) => (info.kind === "pending" && info.type?.type === "object" && info.type.fields ? info.type.fields : undefined);
+  const noField = (what, k, names) => fail("E_NO_SUCH_ATTR", `${what} has no field ${k}. It has ${names.join(", ")}`, undefined, useName(k, names, "field"));
+  // typedResult is a read's known result, whose schema declares it an
+  // object of fields: reading a field it neither declares nor has is
+  // E_NO_SUCH_ATTR, as it is while the result is pending.
+  function typedResult(v, t, full) {
+    const f = t?.type === "object" ? t.fields : undefined;
+    if (!f || !isObj(v) || Array.isArray(v)) return v;
+    return new Proxy(v, {
+      get(o, k) {
+        if (typeof k === "string" && k !== "then" && k !== "toJSON" && !Object.hasOwn(f, k) && !Object.hasOwn(o, k) && !(k in Object.prototype)) noField(full, k, Object.keys(f));
+        return Reflect.get(o, k);
+      },
+    });
+  }
 
   function handler(info) {
     return {
@@ -212,6 +226,8 @@
         if (info.kind === "pending") {
           const c = childOf(info, k);
           if (c) return make(c);
+          const f = fieldsOf(info);
+          if (f && !(k in Object.prototype)) noField(info.ref, k, Object.keys(f));
         }
         return cutPlain(info, `.${String(k)} of it`);
       },
@@ -316,7 +332,7 @@
       if (i.kind === "question") return "boolean";
       if (i.kind === "join" || i.kind === "secret") return "string";
       const t = i.type?.type;
-      return t === "list" || t === "map" ? "object" : t ?? "object";
+      return t === "list" || t === "map" || t === "any" ? "object" : t ?? "object";
     },
     op(o, a, b, at) {
       const ia = lab(a), ib = lab(b);
@@ -532,15 +548,17 @@
   // kindOf is the field type v is known to have at plan, or undefined when
   // it is not known before apply. Text joined around a value known only
   // after apply is a string, and a comparison is a boolean. An output's
-  // type is its schema's. A read's result may be anything, and a secret
-  // handle fits any type, since no VM sees its value.
+  // type is its schema's, and so is a read's result's when its schema
+  // declares one. Otherwise a read's result may be anything, as may a part
+  // typed any, and a secret handle fits any type, since no VM sees its
+  // value.
   function kindOf(v) {
     const i = lab(v);
     if (i) {
       if (i.kind === "known") return kindOf(i.value);
       if (i.kind === "join") return "string";
       if (i.kind === "question") return "boolean";
-      if (i.kind === "pending" && i.root) return i.type?.type;
+      if (i.kind === "pending" && i.type?.type !== "any") return i.type?.type;
       return undefined;
     }
     if (v === null) return "null";
@@ -722,18 +740,19 @@
             if (typeof typeName === "symbol") return undefined;
             const full = `${name}.${svc}.${typeName}`;
             if (typeSchema(full)) return (id, props, options) => { needs(full); return declare(inst, full, id, props, options); };
-            if (readSchema(full)) return (args) => {
+            const rs = readSchema(full);
+            if (rs) return (args) => {
               needs(full);
               // Secret handles in the config or args pass to the provider,
               // which resolves them. Only a pending value defers the read.
               const sconfig = ser(inst.config, new Set());
               const sargs = ser(args ?? {}, new Set());
-              if (nativeStringify([sconfig, sargs]).includes('"$pending"')) return make({ kind: "pending", ref: `read:${full}(${nativeStringify(sargs)})`, type: { type: "object" } });
+              if (nativeStringify([sconfig, sargs]).includes('"$pending"')) return make({ kind: "pending", ref: `read:${full}(${nativeStringify(sargs)})`, type: rs.result ?? {} });
               const rk = nativeStringify([full, sconfig, sargs]);
               if (Object.hasOwn(READS, rk)) {
                 const r = READS[rk];
                 if (r.error) fail(r.error.code, r.error.message);
-                return r.value;
+                return typedResult(r.value, rs.result, full);
               }
               __cut(nativeStringify({ kind: "read", at: where(), read: { type: full, provider: name, config: sconfig, args: sargs, key: rk } }));
             };

@@ -72,6 +72,19 @@ var schema = provider.Schema{
 			},
 		},
 	},
+	Reads: map[string]provider.Read{
+		// s3.findBucket finds a live bucket by its name, and is null when
+		// there is none.
+		"s3.findBucket": {
+			Args: provider.Fields{{Name: "name", Type: provider.String}},
+			Result: &provider.Field{Type: provider.Object, Fields: provider.Fields{
+				{Name: "arn", Type: provider.String},
+				{Name: "region", Type: provider.String},
+				{Name: "port", Type: provider.Number},
+				{Name: "tags", Type: provider.List, Of: &provider.Field{Type: provider.String}},
+			}},
+		},
+	},
 }
 
 // Resource is what the fake holds for one live resource.
@@ -331,7 +344,24 @@ func (p *Provider) Delete(ctx context.Context, req provider.DeleteRequest) error
 }
 
 func (p *Provider) Read(ctx context.Context, req provider.ReadRequest) (json.RawMessage, error) {
-	return nil, fmt.Errorf("fake: no read %s", req.Type)
+	if req.Type != "fake.s3.findBucket" {
+		return nil, fmt.Errorf("fake: no read %s", req.Type)
+	}
+	var args struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(req.Args, &args); err != nil {
+		return nil, err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, id := range slices.Sorted(maps.Keys(p.live)) {
+		r := p.live[id]
+		if r.Type == "fake.s3.Bucket" && r.Outputs["name"] == args.Name {
+			return json.Marshal(map[string]any{"arn": r.Outputs["arn"], "region": r.Outputs["region"], "port": r.Outputs["port"], "tags": r.Outputs["tags"]})
+		}
+	}
+	return json.RawMessage("null"), nil
 }
 
 // Live returns a copy of what is live, by physical id.

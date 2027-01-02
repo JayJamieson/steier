@@ -208,3 +208,38 @@ func TestSchemaEcho(t *testing.T) {
 		}
 	}
 }
+
+func TestSchemaReadResult(t *testing.T) {
+	ok := `{"name":"fake","types":{},"reads":{"a.find":{"result":{"type":"object","fields":{"name":{"type":"string"},"version":{"type":"any"},"tags":{"type":"list","of":{"type":"any"}}}}},"a.raw":{}}}`
+	s, err := ParseSchema([]byte(ok))
+	if err != nil {
+		t.Fatalf("a result with any in it: %v", err)
+	}
+	for bad, msg := range map[string]string{
+		`{"name":"fake","types":{},"reads":{"a.find":{"result":{"type":"int"}}}}`:                                       "a.find.result has type \"int\"",
+		`{"name":"fake","types":{},"reads":{"a.find":{"result":{"type":"object","fields":{"n":{}}}}}}`:                  "a.find.result.n has type \"\"",
+		`{"name":"fake","types":{},"reads":{"a.find":{"result":{"type":"list","of":{"type":"string","stable":true}}}}}`: "a.find.result[] has a flag",
+	} {
+		if _, err := ParseSchema([]byte(bad)); err == nil || !strings.Contains(err.Error(), msg) {
+			t.Errorf("%s: err = %v, want %q", bad, err, msg)
+		}
+	}
+	r, _ := s.ReadOf("fake.a.find")
+	for v, msg := range map[string]string{
+		`{"name":"x","version":[1],"tags":[1,"a"],"extra":true}`: "",
+		`null`:                        "",
+		`{"name":null}`:               "",
+		`{}`:                          "",
+		`[]`:                          "result is a list, and the schema says object",
+		`{"name":1}`:                  "result.name is a number, and the schema says string",
+		`{"name":"x","tags":{"a":1}}`: "result.tags is an object, and the schema says list",
+	} {
+		err := r.Result.CheckResult(json.RawMessage(v))
+		if msg == "" && err != nil || msg != "" && (err == nil || err.Error() != msg) {
+			t.Errorf("CheckResult(%s) = %v, want %q", v, err, msg)
+		}
+	}
+	if _, ok := s.ReadOf("other.a.find"); ok {
+		t.Error("ReadOf found a read of another provider")
+	}
+}
