@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -126,7 +127,41 @@ func stop(why error, before string) (Status, string, string) {
 
 // Plan plans proj against the runner's state.
 func (r *Runner) Plan(ctx context.Context, proj *engine.Project) *View {
-	return NewView(r.Engine.Plan(ctx, proj, r.State.JSON(), engine.NewLookups(), nil), r.State)
+	lk := engine.NewLookups()
+	pl := r.Engine.Plan(ctx, proj, r.State.JSON(), lk, nil)
+	v := NewView(pl, r.State)
+	v.Pins = pinsOf(pl, lk)
+	return v
+}
+
+// repin reads again each stack approved pins, into lk, and pins the same
+// outputs to what they hold now. It names the first pin that moved.
+func (r *Runner) repin(ctx context.Context, approved Pins, lk *engine.Lookups) (Pins, string) {
+	if len(approved) == 0 {
+		return nil, ""
+	}
+	now := Pins{}
+	var moved []string
+	for key, names := range approved {
+		path, stage := splitStack(key)
+		res := r.Engine.ReadStack(ctx, path, stage)
+		lk.Stacks[key] = res
+		now[key] = map[string]string{}
+		for name, pin := range names {
+			now[key][name] = outputDigest(res.Outputs, name)
+			switch {
+			case res.Error != nil:
+				moved = append(moved, fmt.Sprintf("%s: %s", key, res.Error.Message))
+			case now[key][name] != pin:
+				moved = append(moved, fmt.Sprintf("output %s of %s changed since the plan", name, key))
+			}
+		}
+	}
+	sort.Strings(moved)
+	if len(moved) > 0 {
+		return now, moved[0]
+	}
+	return now, ""
 }
 
 // Apply runs the program in rounds, applying each round's ready changes in
@@ -149,11 +184,18 @@ func (r *Runner) Apply(ctx context.Context, proj *engine.Project, approved *Save
 		res.Elapsed = time.Since(start)
 		return res
 	}
+	// The run reads other stacks once, and an approved plan's pins are
+	// checked against what it reads.
+	lk := engine.NewLookups()
 	if approved != nil {
 		if approved.Stage != proj.Stage {
 			return end(Failed, "E_PLAN_STALE", "the plan is for stage %s, not %s", approved.Stage, proj.Stage)
 		}
-		if approved.Fingerprint != Fingerprint(proj, r.State) {
+		pins, moved := r.repin(ctx, approved.Pins, lk)
+		if moved != "" {
+			return end(Failed, "E_PLAN_STALE", "%s. Plan again", moved)
+		}
+		if approved.Fingerprint != Fingerprint(proj, r.State, pins) {
 			return end(Failed, "E_PLAN_STALE", "the program, a provider or the state changed since the plan. Plan again")
 		}
 	}
@@ -162,7 +204,6 @@ func (r *Runner) Apply(ctx context.Context, proj *engine.Project, approved *Save
 		res.Next = r.Plan(ctx, proj)
 		return end(Incomplete, "", "%s was not in the approved plan", miss)
 	}
-	lk := engine.NewLookups()
 	for round := 1; round <= MaxRounds; round++ {
 		res.Rounds = round
 		if why := r.halted(ctx, true); why != nil {

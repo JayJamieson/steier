@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/JayJamieson/steier/internal/provider"
 )
 
 func TestVersionOneStateLoads(t *testing.T) {
@@ -122,5 +124,43 @@ func TestConsumerRecordsDoNotStopTheProducer(t *testing.T) {
 	}
 	if final, _ := stage.Load(ctx); final.StackConsumers() != nil {
 		t.Errorf("the release left %v", final.StackConsumers())
+	}
+}
+
+// TestStacksFindACycle follows the reads each stack recorded: a, read by
+// c, reads b, which reads c.
+func TestStacksFindACycle(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	deploy := func(name string, reads ...StackRead) *Workspace {
+		w, err := Init(filepath.Join(root, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		stage, _ := w.Stage("dev")
+		st, _ := stage.Load(ctx)
+		if err := st.SetStack(ctx, json.RawMessage(`{"name":"`+name+`"}`), reads); err != nil {
+			t.Fatal(err)
+		}
+		return w
+	}
+	deploy("a", StackRead{Path: "../b", Stage: "dev", Outputs: []string{"name"}})
+	deploy("b", StackRead{Path: "../c", Stage: "dev", Outputs: []string{"name"}})
+	c := deploy("c")
+
+	_, _, err := c.Stacks("dev").Outputs(ctx, "../a", "dev")
+	if provider.Code(err) != "E_STACK_CYCLE" || !strings.Contains(err.Error(), "c@dev reads a@dev, which reads b@dev, which reads c@dev") {
+		t.Fatalf("c reading a = %v", err)
+	}
+	project, out, err := c.Stacks("dev").Outputs(ctx, "../b", "prod")
+	if provider.Code(err) != "E_STACK_GONE" {
+		t.Errorf("a stage b lacks = %q, %s, %v", project, out, err)
+	}
+	if _, _, err := c.Stacks("dev").Outputs(ctx, "../none", "dev"); provider.Code(err) != "E_STACK_GONE" {
+		t.Errorf("a directory with no project = %v", err)
+	}
+	project, out, err = deploy("d").Stacks("dev").Outputs(ctx, "../a", "dev")
+	if err != nil || project != "a" || string(out) != `{"name":"a"}` {
+		t.Errorf("d reading a = %q, %s, %v", project, out, err)
 	}
 }

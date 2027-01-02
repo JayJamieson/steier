@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: MIT
+
+package main
+
+import (
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/JayJamieson/steier/internal/slicertest"
+	"github.com/JayJamieson/steier/internal/storetest"
+)
+
+// stacks is two projects in one directory, core and app, where app reads
+// core's outputs. core keeps its state in a JavaScript store on a test
+// server, so app reads it through that store.
+type stacks struct {
+	core, app *e2e
+	store     *storetest.Server
+	head      string
+}
+
+func newStacks(t *testing.T) *stacks {
+	fake := slicertest.Start(t, slicerToken)
+	store := storetest.New("state-secret")
+	srv := httptest.NewServer(store)
+	t.Cleanup(srv.Close)
+	bin, root, journals := buildSteier(t), t.TempDir(), t.TempDir()
+	env := []string{"STEIER_SECRET_SLICER_TOKEN=" + slicerToken}
+	s := &stacks{store: store,
+		core: &e2e{t: t, bin: bin, dir: filepath.Join(root, "core"), journals: journals, env: env},
+		app:  &e2e{t: t, bin: bin, dir: filepath.Join(root, "app"), journals: journals, env: env},
+		head: `const slicer = steier.provider("./providers/slicer", { url: "` + fake.Socket + `", token: steier.secret("slicer_token") })
+`}
+	for _, e := range []*e2e{s.core, s.app} {
+		e.want(0, []string{"init"}, "initialized project")
+		copySlicer(t, filepath.Join(e.dir, "providers", "slicer"))
+	}
+	if err := os.CopyFS(filepath.Join(s.core.dir, "stores", "http"), os.DirFS(filepath.Join("..", "..", "docs", "example-store", "http"))); err != nil {
+		t.Fatal(err)
+	}
+	s.core.write("steier.json", `{"name": "core", "stages": ["dev"],
+  "state": {"store": "./stores/http", "config": {"url": "`+srv.URL+`", "token": {"$secret": "secret:state_token"}}}}
+`)
+	// Only core has the store's token: app's read resolves it with core's
+	// secrets.
+	if r := s.core.run("state-secret\n", "secret", "set", "state_token"); r.code != 0 {
+		t.Fatalf("secret set state_token: %+v", r)
+	}
+	return s
+}
+
+func TestStackOutputs(t *testing.T) {
+	s := newStacks(t)
+	app := s.head + `const core = steier.outputs("../core", { stage: steier.stage })
+slicer.vm.VM("web", { cpus: 1, ramGb: 1, tags: ["db=" + core.dbIp] })
+export const db = core.dbIp
+`
+	s.app.write("steier.js", app)
+	s.app.want(1, []string{"plan"}, "E_STACK_GONE at steier.js:2", "nothing is deployed in stage dev of core")
+
+	s.core.write("steier.js", s.head+`const db = slicer.vm.VM("db", { cpus: 1, ramGb: 1 })
+export const dbIp = db.ip
+export const region = "nz"
+`)
+	s.core.want(0, []string{"apply", "--yes"}, "converged")
+	if doc, _ := s.store.Doc("/core/dev"); !strings.Contains(doc, `"dbIp": "192.168.137.2"`) {
+		t.Fatalf("core's state holds no outputs:\n%s", doc)
+	}
+
+	s.app.want(0, []string{"plan"}, "reads ../core@dev: dbIp", `"tags":["db=192.168.137.2"]`)
+	s.app.want(0, []string{"apply", "--yes"}, "converged", `"db":"192.168.137.2"`)
+	state := s.app.read(".steier/stages/dev/state.json")
+	s.app.want(0, []string{"apply"}, "converged in 1 round(s)")
+	if again := s.app.read(".steier/stages/dev/state.json"); again != state {
+		t.Errorf("a second apply changed the state:\n%s\nthen\n%s", state, again)
+	}
+
+	// A saved plan pins each output it used.
+	planFile := filepath.Join(t.TempDir(), "plan.json")
+	s.app.write("steier.js", app+"export const region = core.region\n")
+	s.app.want(0, []string{"plan", "--out", planFile}, "reads ../core@dev: dbIp, region")
+	s.core.write("steier.js", s.head+`const db = slicer.vm.VM("db", { cpus: 1, ramGb: 1 })
+export const dbIp = db.ip
+export const region = "au"
+`)
+	s.core.want(0, []string{"apply", "--yes"}, "converged")
+	s.app.want(1, []string{"apply", "--plan", planFile}, "E_PLAN_STALE", "output region of ../core@dev changed since the plan")
+	s.app.want(0, []string{"plan", "--out", planFile}, `"region":"au"`)
+	s.app.want(0, []string{"apply", "--plan", planFile}, "converged")
+
+	s.app.write("steier.js", app+"export const zone = core.zone\n")
+	s.app.want(1, []string{"plan"}, "E_OUTPUT_MISSING at steier.js:5", "../core@dev has no output zone. It has dbIp, region")
+	s.app.write("steier.js", strings.Replace(app, "steier.stage", `"prod"`, 1))
+	s.app.want(1, []string{"plan"}, "E_STACK_GONE", "project core has no stage prod")
+
+	if strings.Contains(s.app.seen.String()+s.core.seen.String(), "state-secret") {
+		t.Fatal("the state token reached the output")
+	}
+}
+
+// TestStackOutputsAcrossStages reads another stage of the same project
+// with ".".
+func TestStackOutputsAcrossStages(t *testing.T) {
+	e := &e2e{t: t, bin: buildSteier(t), dir: filepath.Join(t.TempDir(), "solo"), journals: t.TempDir()}
+	e.want(0, []string{"init"}, "initialized project solo")
+	e.want(0, []string{"stage", "new", "prod"}, "created stage prod")
+	e.write("steier.js", `export const name = "solo-" + steier.stage
+export const peer = steier.stage === "dev" ? steier.outputs(".", { stage: "prod" }).name : null
+`)
+	e.want(1, []string{"plan"}, "E_STACK_GONE", "nothing is deployed in stage prod of solo")
+	e.want(0, []string{"apply", "--stage", "prod"}, `"peer":null`)
+	e.want(0, []string{"plan"}, "reads .@prod: name", `"peer":"solo-prod"`)
+	e.want(0, []string{"apply"}, `"peer":"solo-prod"`)
+	e.write("steier.js", `export const name = steier.outputs(".", { stage: steier.stage }).name
+`)
+	e.want(1, []string{"plan"}, "E_STACK_CYCLE", "solo@dev reads its own outputs")
+}
