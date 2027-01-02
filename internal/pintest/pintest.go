@@ -28,14 +28,26 @@ import (
 // /repos/{owner}/{repo}/tarball/{sha}. HEAD is the default branch, main.
 type GitHub struct {
 	*httptest.Server
-	mu      sync.Mutex
-	refs    map[string]string            // owner/repo@ref → commit
-	commits map[string]map[string]string // commit → files
-	seq     int
-	// Auth holds each request's Authorization header, in order.
-	Auth []string
-	// Tarballs counts archive downloads.
-	Tarballs int
+	mu       sync.Mutex
+	refs     map[string]string            // owner/repo@ref → commit
+	commits  map[string]map[string]string // commit → files
+	seq      int
+	auth     []string
+	tarballs int
+}
+
+// Auth returns each request's Authorization header, in order.
+func (g *GitHub) Auth() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]string(nil), g.auth...)
+}
+
+// Tarballs counts archive downloads.
+func (g *GitHub) Tarballs() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.tarballs
 }
 
 // NewGitHub starts the fake. It closes when the test ends.
@@ -77,7 +89,7 @@ func (g *GitHub) Change(commit string, files map[string]string) {
 func (g *GitHub) commit(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.Auth = append(g.Auth, r.Header.Get("Authorization"))
+	g.auth = append(g.auth, r.Header.Get("Authorization"))
 	if r.Header.Get("Accept") != "application/vnd.github.sha" {
 		http.Error(w, "want the sha media type", http.StatusNotAcceptable)
 		return
@@ -93,14 +105,14 @@ func (g *GitHub) commit(w http.ResponseWriter, r *http.Request) {
 func (g *GitHub) tarball(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.Auth = append(g.Auth, r.Header.Get("Authorization"))
+	g.auth = append(g.auth, r.Header.Get("Authorization"))
 	sha := r.PathValue("sha")
 	files, ok := g.commits[sha]
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
-	g.Tarballs++
+	g.tarballs++
 	prefix := r.PathValue("owner") + "-" + r.PathValue("repo") + "-" + sha[:7] + "/"
 	w.Header().Set("Content-Type", "application/x-gzip")
 	_, _ = w.Write(Tarball(prefix, files))

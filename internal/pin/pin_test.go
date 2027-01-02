@@ -85,8 +85,8 @@ func TestLockPinsAndUpdatesABranch(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(dir, "lib", "util.js")); string(b) != notes["lib/util.js"] {
 		t.Errorf("lib/util.js = %q", b)
 	}
-	if gh.Auth[0] != "Bearer gh-token" {
-		t.Errorf("the GitHub API got Authorization %q", gh.Auth[0])
+	if gh.Auth()[0] != "Bearer gh-token" {
+		t.Errorf("the GitHub API got Authorization %q", gh.Auth()[0])
 	}
 
 	// The branch moves. lock keeps the pin, and lock --update follows it.
@@ -149,8 +149,8 @@ func TestDigestCatchesATamperedCacheAndAChangedSource(t *testing.T) {
 	// With the cache gone, the pinned commit is fetched again, and it must
 	// hold what was pinned.
 	_ = os.RemoveAll(dir)
-	before := gh.Tarballs
-	if got, err := f.Folder(ctx, src, pin); err != nil || got != dir || gh.Tarballs != before+1 {
+	before := gh.Tarballs()
+	if got, err := f.Folder(ctx, src, pin); err != nil || got != dir || gh.Tarballs() != before+1 {
 		t.Fatalf("a fetch of the pinned commit = %s, %v", got, err)
 	}
 	_ = os.RemoveAll(dir)
