@@ -227,6 +227,15 @@ export function rewrite(src, file) {
           overwrite(ex[ex.length - 1].end, n.end, `], ${site(n)})`); edits++;
         }
         break;
+      case "ObjectExpression":
+        // { ...x }, a copy of one value, asks the prelude: the copy of a
+        // list known only after apply is an object known only after apply.
+        if (n.properties.length === 1 && n.properties[0].type === "SpreadElement") {
+          const arg = n.properties[0].argument;
+          overwrite(n.start, arg.start, "__d.copy(");
+          overwrite(arg.end, n.end, ")"); edits++;
+        }
+        break;
       case "TaggedTemplateExpression":
         for (const e of n.quasi.expressions) visit(e);
         visit(n.tag); return;

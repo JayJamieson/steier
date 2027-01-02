@@ -403,6 +403,16 @@
       for (let k = 0; k < vals.length; k++) list.push(vals[k], strs[k + 1]);
       return join(list);
     },
+    // copy is { ...v }. A copy of a list, a map or an object whose fields
+    // the schema does not name, known only after apply, is an object known
+    // only after apply, with the same ref.
+    copy(v) {
+      const i = lab(v);
+      if (i && i.kind === "pending" && !fieldsOf(i) && [undefined, "list", "map", "object"].includes(i.type?.type)) {
+        return make({ kind: "pending", root: i.root, ref: i.ref, type: { type: "object" } });
+      }
+      return { ...v };
+    },
     stringify(v, replacer, space) {
       if (!hasLabel(v)) return nativeStringify(v, replacer, space);
       const out = [];

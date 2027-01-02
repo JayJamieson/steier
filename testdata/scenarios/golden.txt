@@ -539,3 +539,12 @@
         create  fake.s3.Bucket:other props={}  (steier.js:4)
         create  fake.dns.Record:flag props={"name":"f","value":"false"}  (steier.js:6)
         PLAIN CUT at steier.js:7: .endsWith of it (on fake.s3.Bucket:assets.region)
+== 97-spread-list
+   expect: complete. A copy of the pending tags list is an object known only after apply: it flows into env, a map, and out as an output, and is always there. A copy of a known list is its elements. 
+      create  fake.s3.Bucket:assets props={}  (steier.js:3)
+      create  fake.lambda.Function:api deps=fake.s3.Bucket:assets props={"env":{"$pending":"fake.s3.Bucket:assets.tags"},"code":"yes"}  (steier.js:6)
+      complete, outputs={"outputs":{"copy":{"$pending":"fake.s3.Bucket:assets.tags"},"known":{"0":"a","1":"b"}},"deps":["fake.s3.Bucket:assets"]}
+== 98-spread-list-mixed
+   expect: PLAIN CUT at line 4: a copy of the pending tags list with a member of its own has keys known only after apply. 
+      create  fake.s3.Bucket:assets props={}  (steier.js:3)
+      PLAIN CUT at steier.js:4: its keys or a spread of it (on fake.s3.Bucket:assets.tags)

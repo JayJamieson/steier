@@ -29,6 +29,23 @@ func TestRewrite(t *testing.T) {
 		t.Errorf("Rewrite =\n%s (%d edits)\nwant\n%s (3 edits)", res.Code, res.Edits, want)
 	}
 
+	// A copy of one value asks the prelude. One with members of its own,
+	// or two spreads, stays an object literal.
+	for src, want := range map[string]string{
+		"const c = { ...a.b, }":           "const c = __d.copy(a.b)",
+		"const c = { ...{ ...x } }":       "const c = __d.copy(__d.copy(x))",
+		"const c = { ...a, d: 1 }":        "const c = { ...a, d: 1 }",
+		"const { ...c } = { ...a, ...b }": "const { ...c } = { ...a, ...b }",
+	} {
+		res, err := r.Rewrite(ctx, src, "steier.js")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Code != want {
+			t.Errorf("Rewrite(%s) = %s, want %s", src, res.Code, want)
+		}
+	}
+
 	if _, err := r.Rewrite(ctx, "if (", "bad.js"); err == nil || !strings.Contains(err.Error(), "bad.js") {
 		t.Errorf("a syntax error should fail naming the file, got %v", err)
 	}
