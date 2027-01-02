@@ -13,7 +13,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/JayJamieson/steier/internal/fakeprovider"
 	"github.com/JayJamieson/steier/internal/leakcheck"
+	"github.com/JayJamieson/steier/internal/provider"
 	"github.com/JayJamieson/steier/internal/rewrite"
 )
 
@@ -40,6 +42,25 @@ func TestScenarios(t *testing.T) {
 	for _, d := range dirs {
 		if fi, err := os.Stat(d); err != nil || !fi.IsDir() {
 			continue
+		}
+		// live.json holds what the fake has that steier did not make, by
+		// physical ID, for adopt to find.
+		e.Open = openFake
+		if b, err := os.ReadFile(filepath.Join(d, "live.json")); err == nil {
+			var live map[string]struct {
+				Type  string          `json:"type"`
+				Props json.RawMessage `json:"props"`
+			}
+			if err := json.Unmarshal(b, &live); err != nil {
+				t.Fatalf("%s: %v", d, err)
+			}
+			e.Open = func(string) (provider.Provider, error) {
+				f := fakeprovider.New()
+				for id, r := range live {
+					f.Add(id, r.Type, string(r.Props))
+				}
+				return f, nil
+			}
 		}
 		proj, err := e.Load(ctx, d, "dev")
 		if err != nil {
@@ -96,6 +117,12 @@ func writePlan(b *strings.Builder, pl *Plan, indent string) {
 		}
 		if d.MoveFrom != "" {
 			deps += " moveFrom=" + d.MoveFrom
+		}
+		if a := d.Adopt; a != nil {
+			deps += fmt.Sprintf(" adopt=%s live=%s", a.Physical, a.Props)
+			if len(a.Uncompared) > 0 {
+				deps += " uncompared=" + strings.Join(a.Uncompared, ",")
+			}
 		}
 		if d.Options != (Options{}) {
 			o, _ := json.Marshal(d.Options)

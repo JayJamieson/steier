@@ -149,7 +149,7 @@
 == 26-option-unknown
    expect: E_OPTION at line 4. timeout is no option, and the message lists the ones there are. 
       create  fake.s3.Bucket:assets props={}  (steier.js:3)
-      E_OPTION at steier.js:4: fake.dns.Record has no option timeout. The options are dependsOn, protect, retain, renamedFrom, timeouts, retry
+      E_OPTION at steier.js:4: fake.dns.Record has no option timeout. The options are dependsOn, protect, retain, renamedFrom, timeouts, retry, adopt
 == 27-option-dependson-key
    expect: one record in dependsOn is a dep, without a list. Then E_OPTION at line 5, as a key is not a record. 
       create  fake.s3.Bucket:assets props={}  (steier.js:3)
@@ -215,3 +215,32 @@
 == 41-retry-form
    expect: E_OPTION at line 3, as 51 tries is more than 50. 
       E_OPTION at steier.js:3: retry of fake.s3.Bucket:assets is { attempts: n } or n, a whole number of tries from 1 to 50
+== 42-adopt
+   expect: assets matches what is live, so it is an adoption and nothing else, with its outputs known. logs differs in versioning, so an update follows its adoption. The function's dbUrl is writeOnly: uncompared, and the program's value is taken, so only code differs. The record waits for the function's url, known after the adoption's update. 
+      same    fake.s3.Bucket:assets adopt=bucket-7 live={"name":"assets"} options={"adopt":"bucket-7"} props={"name":"assets"}  (steier.js:3)
+      update  fake.s3.Bucket:logs adopt=bucket-8 live={"name":"logs","versioning":false} options={"adopt":"bucket-8"} props={"name":"logs","versioning":true}  (steier.js:4)
+      update  fake.lambda.Function:api adopt=fn-1 live={"code":"v1","dbUrl":{"$secret":"secret:db"}} uncompared=dbUrl options={"adopt":"fn-1"} props={"code":"v2","dbUrl":{"$secret":"secret:db"}}  (steier.js:5)
+      create  fake.dns.Record:api deps=fake.lambda.Function:api,fake.s3.Bucket:assets props={"name":"arn:fake:bucket-7","value":{"$pending":"fake.lambda.Function:api.url"}}  (steier.js:6)
+      complete, outputs={"outputs":{},"deps":[]}
+== 43-adopt-replace
+   expect: location is a replace prop and differs from what is live, so a replace follows the adoption of assets. logs matches what is live once its keys are in the program's order, so it is an adoption alone. 
+      replace fake.s3.Bucket:assets adopt=bucket-7 live={"name":"assets","location":"eu"} options={"adopt":"bucket-7"} props={"name":"assets","location":"us"}  (steier.js:3)
+      same    fake.s3.Bucket:logs adopt=bucket-8 live={"name":"logs","location":"eu","tags":["b","a"]} options={"adopt":"bucket-8"} props={"name":"logs","location":"eu","tags":["b","a"]}  (steier.js:4)
+      complete, outputs={"outputs":{},"deps":[]}
+== 44-adopt-row
+   expect: the key has a row, so adopt does nothing and imports nothing, though bucket-7 does not exist: same. 
+      same    fake.s3.Bucket:assets options={"adopt":"bucket-7"} props={"name":"assets"}  (steier.js:3)
+      complete, outputs={"outputs":{},"deps":[]}
+== 45-adopt-form
+   expect: E_OPTION at line 3, as a physical ID is a string. 
+      E_OPTION at steier.js:3: adopt of fake.s3.Bucket:assets is the physical ID of the thing to take over, a string
+== 46-adopt-pending
+   expect: E_OPTION at line 4: an ID known only after apply is not supported, as the plan could not import it. 
+      create  fake.s3.Bucket:assets props={}  (steier.js:3)
+      E_OPTION at steier.js:4: adopt of fake.s3.Bucket:logs is a physical ID known before apply, not a value known only after it
+== 47-adopt-missing
+   expect: E_NOT_FOUND at line 3: the provider's import finds no bucket-7. 
+      E_NOT_FOUND at steier.js:3: adopt bucket-7 of fake.s3.Bucket:assets: fake: no fake.s3.Bucket bucket-7
+== 48-adopt-taken
+   expect: E_ADOPT at line 3: assets already has bucket-7. Two rows for one thing would delete it twice, so renamedFrom is the way to a new key. 
+      E_ADOPT at steier.js:3: fake.s3.Bucket:media adopts bucket-7, which fake.s3.Bucket:assets already has. To give it a new key, use renamedFrom: "fake.s3.Bucket:assets"

@@ -1,0 +1,1 @@
+{ "fake.s3.Bucket:assets": { "type": "fake.s3.Bucket", "physical": "fake-1", "props": { "name": "assets" }, "outputs": { "arn": "arn:fake:fake-1", "region": "us-east-1", "port": 443, "tags": [], "endpoint": { "host": "h", "port": 443 } } } }

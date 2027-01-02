@@ -1,0 +1,2 @@
+{ "bucket-7": { "type": "fake.s3.Bucket", "props": { "location": "eu", "name": "assets" } },
+  "bucket-8": { "type": "fake.s3.Bucket", "props": { "tags": ["b", "a"], "name": "logs", "location": "eu" } } }

@@ -11,6 +11,7 @@
   const PROVIDERS = JSON.parse(__SCHEMA);
   const READS = JSON.parse(__READS);
   const ASSETS = JSON.parse(__ASSETS);
+  const IMPORTS = JSON.parse(__IMPORTS);
   const PROVIDER_NAMES = JSON.parse(__PROVIDER_NAMES);
   const typeSchema = (full) => {
     const [provider, ...rest] = full.split(".");
@@ -288,7 +289,7 @@
 
   // readOptions reads a declaration's third argument, in the only forms it
   // takes. dependsOn becomes deps; the rest travels to Go as options.
-  const OPTION_NAMES = ["dependsOn", "protect", "retain", "renamedFrom", "timeouts", "retry"];
+  const OPTION_NAMES = ["dependsOn", "protect", "retain", "renamedFrom", "timeouts", "retry", "adopt"];
   const OPERATIONS = ["create", "update", "delete"];
   const plainObject = (v) => !lab(v) && typeof v === "object" && v !== null && !Array.isArray(v);
   function readOptions(type, key, o, deps) {
@@ -338,6 +339,16 @@
           if (n > 1) out[k] = { attempts: n };
           break;
         }
+        case "adopt": {
+          // An ID known only after apply is not supported: the plan could
+          // not import it, so could not show what the adoption changes.
+          const i = lab(v);
+          if (i && i.kind !== "known") fail("E_OPTION", `adopt of ${key} is a physical ID known before apply, not a value known only after it`);
+          const id = i ? i.value : v;
+          if (typeof id !== "string" || id === "") fail("E_OPTION", `adopt of ${key} is the physical ID of the thing to take over, a string`);
+          out[k] = id;
+          break;
+        }
       }
     }
     return out;
@@ -348,6 +359,18 @@
     !!opts.protect !== !!row.protect || !!opts.retain !== !!row.retain ||
     nativeStringify(opts.timeouts ?? {}) !== nativeStringify(row.timeouts ?? {}) ||
     (opts.retry?.attempts ?? 0) !== (row.attempts ?? 0);
+
+  // orderLike puts v's keys in the order of like's, so what an import
+  // found compares as text with what the program declares.
+  function orderLike(v, like) {
+    if (Array.isArray(v)) return v.map((x, n) => orderLike(x, Array.isArray(like) ? like[n] : undefined));
+    if (!isObj(v)) return v;
+    const out = {};
+    const shape = isObj(like) && !Array.isArray(like) ? like : {};
+    for (const k of Object.keys(shape)) if (Object.hasOwn(v, k)) out[k] = orderLike(v[k], shape[k]);
+    for (const k of Object.keys(v)) if (!Object.hasOwn(out, k)) out[k] = orderLike(v[k], undefined);
+    return out;
+  }
 
   const declared = new Set();
   // renamed maps each renamedFrom key to the key that took it.
@@ -385,6 +408,34 @@
       if (row && old) fail("E_RENAME", `${key} says it was renamed from ${from}, but both have a row. Take renamedFrom off, and apply deletes the old one as the program no longer declares it`);
       if (!row && old) { row = old; moveFrom = from; }
     }
+    // adopt plans against what is live, as if it were the row. A key that
+    // has a row ignores it.
+    let adoption;
+    if (opts.adopt !== undefined && !row) {
+      for (const [k, r] of Object.entries(STATE)) {
+        if (r.type === type && r.physical === opts.adopt) fail("E_ADOPT", `${key} adopts ${opts.adopt}, which ${k} already has. To give it a new key, use renamedFrom: "${k}"`);
+      }
+      if (nativeStringify(sconfig).includes('"$pending"')) {
+        __cut(nativeStringify({ kind: "plain", why: `adopt of ${key} needs its provider's config, known only after apply`, at: where(), refs: [...deps].sort() }));
+      }
+      const lookup = nativeStringify([type, key, sconfig, opts.adopt]);
+      if (!Object.hasOwn(IMPORTS, lookup)) {
+        __cut(nativeStringify({ kind: "import", at: where(), import: { type, provider: inst.name, key, config: sconfig, physical: opts.adopt, lookup } }));
+      }
+      const imp = IMPORTS[lookup];
+      if (imp.error) fail(imp.error.code, imp.error.message);
+      // The platform never gives a writeOnly prop back: the adoption takes
+      // the program's value and does not compare it.
+      const live = orderLike(imp.props ?? {}, sprops);
+      const uncompared = [];
+      for (const [k, ps] of Object.entries(schema.props)) {
+        if (!ps.writeOnly) continue;
+        delete live[k];
+        if (Object.hasOwn(sprops, k)) { live[k] = sprops[k]; uncompared.push(k); }
+      }
+      row = { props: live, config: sconfig, outputs: imp.outputs ?? {} };
+      adoption = { physical: imp.physical, props: live, outputs: row.outputs, uncompared: uncompared.length ? uncompared : undefined };
+    }
     const text = nativeStringify(sprops);
     const resolved = !text.includes('"$pending"');
     const differs = (k) => nativeStringify(row.props[k]) !== nativeStringify(sprops[k]);
@@ -400,8 +451,9 @@
       const why = propNames.filter((k) => schema.props[k]?.replace && differs(k)).join(", ");
       fail("E_PROTECTED", `${key} is protected, and a change of ${why} replaces it. Take protect off in a deploy of its own first`);
     }
-    if (action === "same" && marked(opts, row)) action = "mark";
-    __emit(nativeStringify({ key, type, provider: inst.name, config: sconfig, action, props: sprops, deps: [...deps].sort(), options: opts, moveFrom, at: where() }));
+    // An adoption records the options with the row.
+    if (action === "same" && !adoption && marked(opts, row)) action = "mark";
+    __emit(nativeStringify({ key, type, provider: inst.name, config: sconfig, action, props: sprops, deps: [...deps].sort(), options: opts, moveFrom, adopt: adoption, at: where() }));
     const cache = Object.create(null);
     const rec = new Proxy({}, {
       get(t, k) {
