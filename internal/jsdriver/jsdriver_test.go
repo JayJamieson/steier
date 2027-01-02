@@ -223,6 +223,12 @@ func TestLoadChecksTheFolder(t *testing.T) {
 	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "driver.js") {
 		t.Errorf("a missing driver.js = %v", err)
 	}
+	// A provider with no types and no reads offers only components, and
+	// needs no driver.
+	_ = os.WriteFile(filepath.Join(dir, SchemaFile), []byte(`{"name":"site"}`), 0o644)
+	if p, err := Load(dir); err != nil || !p.Schema().ComponentsOnly() {
+		t.Errorf("a components-only provider = %v, %v", p, err)
+	}
 }
 
 // TestCallHonoursTheDeadline shows that a deadline on the call's context

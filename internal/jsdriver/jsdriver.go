@@ -89,7 +89,9 @@ func Load(dir string) (provider.Provider, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", filepath.Join(dir, SchemaFile), err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, DriverFile)); err != nil {
+	// A provider with no types and no reads has nothing for a driver to do:
+	// it offers only components, which run in the plan sandbox.
+	if _, err := os.Stat(filepath.Join(dir, DriverFile)); err != nil && !s.ComponentsOnly() {
 		return nil, fmt.Errorf("provider %s has no %s: %w", s.Name, DriverFile, err)
 	}
 	return &driver{folder: folder{dir: dir, kind: "provider", name: s.Name, entry: DriverFile}, schema: s}, nil

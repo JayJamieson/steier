@@ -142,3 +142,25 @@ func TestSchemaWriteOnly(t *testing.T) {
 		t.Error("a writeOnly output passed Check")
 	}
 }
+
+func TestSchemaComponentsOnlyAndRequired(t *testing.T) {
+	s, err := ParseSchema([]byte(`{"name":"site"}`))
+	if err != nil || !s.ComponentsOnly() {
+		t.Fatalf("a schema with only a name = %+v, %v", s, err)
+	}
+	s, err = ParseSchema([]byte(`{"name":"fake","config":{"url":{"type":"string","required":true}},"types":{"a.B":{"props":{},"outputs":{}}}}`))
+	if err != nil || s.ComponentsOnly() {
+		t.Fatalf("a schema with a required config field = %+v, %v", s, err)
+	}
+	if f, _ := s.Config.Get("url"); !f.Required {
+		t.Error("required did not decode")
+	}
+	for bad, msg := range map[string]string{
+		`{"name":"site","config":{"url":{"type":"string"}}}`:                                             "no types or reads",
+		`{"name":"fake","types":{"a.B":{"props":{"p":{"type":"string","required":true}},"outputs":{}}}}`: "only a config field",
+	} {
+		if _, err := ParseSchema([]byte(bad)); err == nil || !strings.Contains(err.Error(), msg) {
+			t.Errorf("%s: err = %v, want %q", bad, err, msg)
+		}
+	}
+}
