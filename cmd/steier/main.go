@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/JayJamieson/steier/internal/provider"
 	"github.com/JayJamieson/steier/internal/state"
 )
 
@@ -38,11 +39,12 @@ type cli struct {
 	json  bool
 	yes   bool
 
-	out   string // plan --out
-	plan  string // apply --plan
-	check bool   // refresh --check
-	write bool   // refresh --write
-	force bool   // stage rm --force
+	out    string // plan --out
+	plan   string // apply --plan
+	check  bool   // refresh --check
+	write  bool   // refresh --write
+	force  bool   // stage rm --force
+	update bool   // lock --update
 }
 
 type command struct {
@@ -60,6 +62,7 @@ func init() {
 		{name: "init", summary: "make the directory a steier project with the stage dev", run: cmdInit},
 		{name: "reference", summary: "print what a program can say", run: cmdReference},
 		{name: "stage", args: "new <name> | ls | rm <name> [--force]", summary: "manage stages", run: cmdStage},
+		{name: "lock", args: "[--update]", summary: "pin every remote provider source in steier.lock", run: cmdLock},
 		{name: "plan", args: "[--out <file>]", summary: "show what apply would do, and save it", staged: true, run: cmdPlan},
 		{name: "apply", args: "[--plan <file>] [--yes]", summary: "make what the program declares exist", staged: true, run: cmdApply},
 		{name: "destroy", args: "[--yes]", summary: "delete everything the stage's state holds", staged: true, run: cmdDestroy},
@@ -184,6 +187,8 @@ func parseFlags(fs *flag.FlagSet, name string, args []string, c *cli) ([]string,
 		fs.BoolVar(&c.write, "write", false, "record drift in the state so apply repairs it")
 	case "stage":
 		fs.BoolVar(&c.force, "force", false, "rm: forget the stage's resources without deleting them")
+	case "lock":
+		fs.BoolVar(&c.update, "update", false, "resolve every remote source again, moving branches to their current commit")
 	}
 	if name == "apply" || name == "destroy" {
 		fs.BoolVar(&c.yes, "yes", false, "do not ask first")
@@ -206,6 +211,19 @@ func parseFlags(fs *flag.FlagSet, name string, args []string, c *cli) ([]string,
 func isTerminal(r io.Reader) bool {
 	f, ok := r.(*os.File)
 	return ok && isTTY(f.Fd())
+}
+
+// fail reports err, led by its code when it has one, and returns 1.
+func (c *cli) fail(err error) int {
+	msg, code := err.Error(), provider.Code(err)
+	if code != "" && !strings.Contains(msg, code) {
+		msg = code + ": " + msg
+	}
+	if c.json {
+		writeJSON(c.stdout, map[string]string{"error": msg, "code": code})
+		return 1
+	}
+	return c.errorf("%s", msg)
 }
 
 func (c *cli) errorf(format string, args ...any) int {
