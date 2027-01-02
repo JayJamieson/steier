@@ -231,14 +231,15 @@ The reads go into the consumer's own state before the record goes into the produ
 A secret a resource's props take is pinned, in Go, never in a VM:
 
 ```text
- pin       "hmac-sha256:<salt>:<mac>"  = HMAC-SHA256(value) keyed by a random 16-byte salt, one salt per pin
+ pin       "pbkdf2-sha256:<iterations>:<salt>:<key>"  = PBKDF2-HMAC-SHA256(value), 100,000 iterations,
+           salt from the project, the stage and the secret's name
  row       secrets: { name → pin } of what its props take, as last applied. A pin that still matches is kept
  plan      a row whose pin no longer matches its secret's value → "same" becomes "update"
  saved     secrets: { name → pin } of every secret the plan's props take
  apply     --plan: a pin that no longer matches → E_SECRET_ROTATED, before anything runs
 ```
 
-A secret in a provider's config, such as Slicer's token, is a credential and is not pinned: changing it changes no resource. A pin says nothing about the value to someone without a guess: the salt makes two pins of one value differ, in one plan or across plans, so pins cannot be compared or looked up in a table. It does let someone holding the state or a saved plan test a guess, one HMAC per guess, so a short or common secret can be found from it as from any hash. Use random secrets, and keep saved plans where the state is kept. A row applied before steier pinned secrets has no pin until its next update.
+A secret in a provider's config, such as Slicer's token, is a credential and is not pinned: changing it changes no resource. A pin says nothing about the value to someone without a guess. It does let someone holding the state or a saved plan test a guess, so each guess costs 100,000 iterations of HMAC-SHA256. A random token is out of reach, but a short or common password can still be found. The salt comes from the project, the stage and the secret's name. So every row that takes one secret holds one pin, and steier derives it once per command. A table of guesses made for one stage serves no other. Two rows with one pin take the same secret, which their handles already say. Use random secrets, and keep saved plans where the state is kept. A row applied before steier pinned secrets has no pin until its next update.
 
 Another stack's output that holds a handle stays in that stack: its handle would name a secret of the other stage, resolved from that stage's secrets, so the reading program fails with `E_SECRET_OUTPUT` instead.
 
