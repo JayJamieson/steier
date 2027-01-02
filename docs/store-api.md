@@ -1,6 +1,6 @@
 # State store API
 
-This page is the contract between steier and a state store folder: how `steier.json` names it, the two functions `store.js` exports, when steier calls them, and what steier keeps in the document they store. For the steps to build one, see [Write a state store](stores.md). For using one, see [Share state between machines](shared-state.md).
+This page is the contract between steier and a state store folder. It covers how `steier.json` names the store, the two functions `store.js` exports, when steier calls them, and what steier keeps in the document they store. For the steps to build one, see [Write a state store](stores.md). For using one, see [Share state between machines](shared-state.md).
 
 ## The store folder
 
@@ -99,7 +99,7 @@ Props and config keep secret handles, never values. The document holds no secret
 
 ## The sandbox
 
-Each call runs in a new ajar sandbox that steier closes before the call returns, with the same platform as a driver: ajar's core platform, `steier:http` and `steier:fs`. [Provider API](provider-api.md#the-sandbox) lists them. The differences are these:
+Each call runs in a new ajar sandbox that steier closes before the call returns, with the same globals and modules as a driver, which [Provider API](provider-api.md#the-sandbox) lists. The differences are these:
 
 - `steier:http` resolves the handles in `config` with the secrets of the stage it serves. For another project's stage, those are that project's secrets on this machine.
 - `console` output is discarded.

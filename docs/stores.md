@@ -116,7 +116,7 @@ The store passes when each step behaves as described. Check these cases too, bec
 | `write` with the current version | stores the document and returns a new version |
 | `write` with an older version | throws `E_STATE_CONFLICT` |
 
-`TestStoreOverHTTP` in [`internal/jsdriver/store_test.go`](https://github.com/JayJamieson/steier/blob/main/internal/jsdriver/store_test.go) checks the example store for these cases against `internal/storetest`, a fake of its HTTP backend. `TestExampleStore` in [`cmd/steier/e2e_test.go`](https://github.com/JayJamieson/steier/blob/main/cmd/steier/e2e_test.go) runs a project through it. Both are Go tests inside the steier module, and a module outside it cannot import `internal/` packages. To use them for your store, copy the pattern: start a fake of your backend, load your store folder, and make the calls in the table.
+`TestStoreOverHTTP` in [`internal/jsdriver/store_test.go`](https://github.com/JayJamieson/steier/blob/main/internal/jsdriver/store_test.go) checks the example store for these cases against `internal/storetest`, a fake of its HTTP backend. `TestExampleStore` in [`cmd/steier/e2e_test.go`](https://github.com/JayJamieson/steier/blob/main/cmd/steier/e2e_test.go) runs a project through it. Both are Go tests inside the steier module, and a module outside it cannot import `internal/` packages. To run the table against your own store, copy `TestStoreOverHTTP` into a checkout of steier and point it at your store folder and a fake of your backend. Otherwise, test through a project as above.
 
 ## Move existing state into the store
 

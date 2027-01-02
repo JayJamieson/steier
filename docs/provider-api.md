@@ -1,6 +1,6 @@
 # Provider API
 
-This page is the contract between steier and a provider folder: the files steier reads, what each key of `schema.json` means, the functions `driver.js` exports, and the two modules a driver may import. For the steps to build one, see [Write a provider](providers.md). For components, see [Components](components.md).
+This page is the contract between steier and a provider folder. It lists the files steier reads, what each key of `schema.json` means, the functions `driver.js` exports, and the two modules a driver may import. For the steps to build one, see [Write a provider](providers.md). For components, see [Components](components.md).
 
 ## The provider folder
 
@@ -120,7 +120,7 @@ steier refuses a schema, with `E_PROVIDER_LOAD`, that has:
 
 steier ignores any other key, so a misspelt flag has no effect. It does not check that `apply` returns every output in the schema. A program that reads an output the driver left out gets `undefined`.
 
-At plan, steier checks each declaration against its type: an unknown prop is `E_UNKNOWN_PROP`, and a value known not to fit its field is `E_PROP_TYPE`. [Program API](reference.md) lists every such code.
+At plan, steier checks each declaration against its type. An unknown prop is `E_UNKNOWN_PROP`, and a value known not to fit its field is `E_PROP_TYPE`. [Program API](reference.md) lists every such code.
 
 ## driver.js
 

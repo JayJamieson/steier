@@ -35,7 +35,7 @@ Link to other pages with relative Markdown links, such as `[How steier works](ho
 
 | Path | What it holds |
 | --- | --- |
-| `cmd/steier` | The CLI: flags, output formatting and exit codes, and the end-to-end tests that build the binary. |
+| `cmd/steier` | The CLI's flags, output formatting and exit codes, and the end-to-end tests that build the binary. |
 | `internal/engine` | Loads a program and runs one pass of it in a plan sandbox, with `prelude.js`, to find what it declares, where it cuts and what it reads. |
 | `internal/apply` | Turns passes into plans, saved plans, the apply loop, destroy and refresh. |
 | `internal/rewrite` | Rewrites each program file with acorn, inside an ajar sandbox, so the planner sees every decision. |
@@ -90,7 +90,7 @@ Some files are checked by tests that can rewrite them. After an intended change,
 | File | Checked by | Rewrite it with |
 | --- | --- | --- |
 | `testdata/scenarios/golden.txt` | `TestScenarios` in `internal/engine` | `go test ./internal/engine -run TestScenarios -update` |
-| the Errors section of `docs/reference.md` | a test in `internal/diag` | `go test ./internal/diag -update` |
+| the Errors section of [Program API](reference.md), `docs/reference.md` | a test in `internal/diag` | `go test ./internal/diag -update` |
 
 `TestScenarios` plans each folder of `testdata/scenarios` against `internal/fakeprovider` and compares the plans with `golden.txt`. A scenario is a folder with a `steier.js` whose `// expect:` line says what it should plan, and it may hold a `state.json`, a `live.json` of things for `adopt` to find, and a `stacks.json` of other stacks' outputs.
 
