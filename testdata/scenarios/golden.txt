@@ -322,10 +322,10 @@
       complete, outputs={"outputs":{},"deps":[]}
 == 63-component-import-escape
    expect: LOAD ERROR E_IMPORT at site/components.js:1: the import leaves the provider's folder. 
-   LOAD ERROR E_IMPORT site/components.js:1:1: ../../shared.js is outside the provider's folder. A component imports only the folder's own modules
+   LOAD ERROR E_IMPORT at site/components.js:1: site/components.js:1:1: ../../shared.js is outside the provider's folder. A component imports only the folder's own modules
 == 64-component-provider
    expect: LOAD ERROR E_PROVIDER_SOURCE at site/components.js:2: a component loads no provider. 
-   LOAD ERROR E_PROVIDER_SOURCE site/components.js:2:16: a provider's components load no provider. Pass the instances a component uses in its arguments
+   LOAD ERROR E_PROVIDER_SOURCE at site/components.js:2: site/components.js:2:16: a provider's components load no provider. Pass the instances a component uses in its arguments
 == 65-component-name-clash
    expect: LOAD ERROR E_PROVIDER_LOAD: the component site.page has the name of the service of site.page.Page. 
    LOAD ERROR E_PROVIDER_LOAD site/components.js: the component site.page has the name of a service of site, as in site.page.Page. Give one of them another name

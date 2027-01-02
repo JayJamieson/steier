@@ -76,7 +76,11 @@ func TestScenarios(t *testing.T) {
 		}
 		proj, err := e.Load(ctx, d, "dev")
 		if err != nil {
-			fmt.Fprintf(&b, "== %s\n   %s\n   LOAD ERROR %s %v\n", filepath.Base(d), expectLine(t, d), provider.Code(err), err)
+			at := ""
+			if a := provider.At(err); a != "" {
+				at = " at " + a + ":"
+			}
+			fmt.Fprintf(&b, "== %s\n   %s\n   LOAD ERROR %s%s %v\n", filepath.Base(d), expectLine(t, d), provider.Code(err), at, err)
 			continue
 		}
 		state, _ := os.ReadFile(filepath.Join(d, "state.json"))
