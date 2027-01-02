@@ -155,9 +155,35 @@ func TestSchemaComponentsOnlyAndRequired(t *testing.T) {
 	if f, _ := s.Config.Get("url"); !f.Required {
 		t.Error("required did not decode")
 	}
+	s, err = ParseSchema([]byte(`{"name":"fake","types":{"a.B":{"props":{"p":{"type":"string","required":true}},"outputs":{}}}}`))
+	if err != nil {
+		t.Fatalf("a schema with a required prop: %v", err)
+	}
+	if f, _ := s.Types["a.B"].Props.Get("p"); !f.Required {
+		t.Error("a prop's required did not decode")
+	}
 	for bad, msg := range map[string]string{
 		`{"name":"site","config":{"url":{"type":"string"}}}`:                                             "no types or reads",
-		`{"name":"fake","types":{"a.B":{"props":{"p":{"type":"string","required":true}},"outputs":{}}}}`: "only a config field",
+		`{"name":"fake","types":{"a.B":{"props":{},"outputs":{"o":{"type":"string","required":true}}}}}`: "only a config field or a prop",
+		`{"name":"fake","types":{},"reads":{"a.b":{"args":{"x":{"type":"string","required":true}}}}}`:    "only a config field or a prop",
+	} {
+		if _, err := ParseSchema([]byte(bad)); err == nil || !strings.Contains(err.Error(), msg) {
+			t.Errorf("%s: err = %v, want %q", bad, err, msg)
+		}
+	}
+}
+
+func TestSchemaKinds(t *testing.T) {
+	if _, err := ParseSchema([]byte(`{"name":"fake","config":{"c":{"type":"any"}},"types":{"a.B":{"props":{"p":{"type":"any"}},"outputs":{}}},"reads":{"a.r":{"args":{"x":{"type":"any"}}}}}`)); err != nil {
+		t.Errorf("any on a prop, a config key and a read argument: %v", err)
+	}
+	for bad, msg := range map[string]string{
+		`{"name":"fake","types":{"a.B":{"props":{"p":{"type":"strng"}},"outputs":{}}}}`:                                "a.B.props.p has type \"strng\"",
+		`{"name":"fake","config":{"c":{"type":"text"}},"types":{"a.B":{"props":{},"outputs":{}}}}`:                     "config.c has type \"text\"",
+		`{"name":"fake","types":{"a.B":{"props":{},"outputs":{"o":{"type":"list","of":{"type":"int"}}}}}}`:             "a.B.outputs.o[] has type \"int\"",
+		`{"name":"fake","types":{"a.B":{"props":{},"outputs":{"o":{"type":"any"}}}}}`:                                  "a.B.outputs.o is any",
+		`{"name":"fake","types":{"a.B":{"props":{},"outputs":{"o":{"type":"list","of":{"type":"any"}}}}}}`:             "a.B.outputs.o[] is any",
+		`{"name":"fake","types":{"a.B":{"props":{},"outputs":{"o":{"type":"object","fields":{"m":{"type":"str"}}}}}}}`: "a.B.outputs.o.m has type \"str\"",
 	} {
 		if _, err := ParseSchema([]byte(bad)); err == nil || !strings.Contains(err.Error(), msg) {
 			t.Errorf("%s: err = %v, want %q", bad, err, msg)

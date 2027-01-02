@@ -117,6 +117,8 @@ Every error steier reports is `{ code, at, message, fix }`. `at` is the file and
 | `E_LOCK_MISMATCH` | A fetched or cached folder does not have the digest its pin holds. | run steier lock --update if the source moved on purpose, and commit steier.lock |
 | `E_UNKNOWN_TYPE` | The provider has no such type, read or component. | call a type as instance.`<service>`.`<Type>`(...); steier schema lists them |
 | `E_UNKNOWN_PROP` | The type has no such prop, or the provider no such config key. | use one of the names the message lists |
+| `E_MISSING_PROP` | A declaration leaves out a prop the schema marks `required`, or gives it `undefined`. | add the props the message lists |
+| `E_PROP_TYPE` | A prop is given a value known at plan not to be its schema's type: a literal, text joined around a value known after apply, or an output of another type. A value known only after apply whose type the plan does not know fits any prop. | pass a value of the type the message names |
 | `E_NO_SUCH_ATTR` | The type has no such output. | read one of the outputs the message lists |
 | `E_ID_DERIVED` | A resource's or component's ID is built from a resource output. | key the resource by a literal, an index or a value known at plan |
 | `E_DUPLICATE_KEY` | Two resources share a key. | give one of them another ID, or put one in a steier.component |
@@ -197,9 +199,9 @@ The Slicer provider is the folder `providers/slicer` in the steier repository.
 | Type | Props | Outputs |
 | --- | --- | --- |
 | `slicer.vm.VM` | `group`, `cpus`, `ramGb`, `tags`, `userdata` (all replace the VM; `cpus`, `ramGb` and `userdata` are writeOnly) | `hostname`, `ip`, `group` |
-| `slicer.vm.File` | `vm`, `path` (replace), `content` (secretOk) or `source` (an asset), `mode`, `uid` | `path`, `sha256` |
-| `slicer.vm.Exec` | `vm`, `run` (secretOk), `env` (secretOk), `uid`, `cwd`, `triggers`, `allowFailure`, `destroy` | `exitCode`, `stdout` |
-| `slicer.vm.Download` | `vm`, `path`, `dest` (inside the project), `triggers` | `dest`, `sha256`, `bytes` |
+| `slicer.vm.File` | `vm`, `path` (both required, both replace), `content` (secretOk) or `source` (an asset), `mode`, `uid` | `path`, `sha256` |
+| `slicer.vm.Exec` | `vm`, `run` (both required; `run` secretOk), `env` (secretOk), `uid`, `cwd`, `triggers`, `allowFailure`, `destroy` | `exitCode`, `stdout` |
+| `slicer.vm.Download` | `vm`, `path`, `dest` (all required; `dest` inside the project), `triggers` | `dest`, `sha256`, `bytes` |
 
 A VM can be adopted by its hostname. The others cannot (`E_NO_IMPORT`). An update whose VM is gone fails with `E_RESOURCE_GONE`, and so does an update of a File, Exec or Download on it. Slicer reuses hostnames, so an update that finds its VM's hostname on the VM of another resource of the stage fails with `E_OWNED`. Either way `steier refresh --write` drops the row, and the next plan creates it. Read: `slicer.groups.getGroup({ name })` returns `{ name, cpus, ramGb, count }`. An Exec runs again when its props change, so put what should re-run it in `triggers`. Output from an Exec has every secret value replaced with `***`.
 

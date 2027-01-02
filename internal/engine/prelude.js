@@ -529,6 +529,43 @@
     return out;
   }
 
+  // kindOf is the field type v is known to have at plan, or undefined when
+  // it is not known before apply. Text joined around a value known only
+  // after apply is a string, and a comparison is a boolean. An output's
+  // type is its schema's. A read's result may be anything, and a secret
+  // handle fits any type, since no VM sees its value.
+  function kindOf(v) {
+    const i = lab(v);
+    if (i) {
+      if (i.kind === "known") return kindOf(i.value);
+      if (i.kind === "join") return "string";
+      if (i.kind === "question") return "boolean";
+      if (i.kind === "pending" && i.root) return i.type?.type;
+      return undefined;
+    }
+    if (v === null) return "null";
+    if (Array.isArray(v)) return "list";
+    if (typeof v === "object") return "object";
+    return typeof v;
+  }
+  // A map and an object are both a JSON object.
+  const objectKinds = ["map", "object"];
+  const fits = (want, got) => want === "any" || got === undefined || got === want || (objectKinds.includes(want) && objectKinds.includes(got));
+  const described = { string: "a string", number: "a number", boolean: "true or false", list: "a list", map: "an object", object: "an object" };
+  const givenAs = { ...described, null: "null", function: "a function", symbol: "a symbol", bigint: "a bigint" };
+  // checkType ends the pass when the prop k of type is given a value known
+  // not to fit its schema.
+  function checkType(type, k, ps, v) {
+    const got = kindOf(v);
+    if (fits(ps.type, got)) return;
+    const i = lab(v);
+    const given = i?.kind === "pending" ? `${i.ref}, ${givenAs[got] ?? got} known after apply` : givenAs[got] ?? got;
+    const fix = i?.kind === "join"
+      ? `pass ${described[ps.type]}. A template or a + with text makes a string, also around a value known after apply`
+      : got === "null" ? `pass ${described[ps.type]}, or leave ${k} out` : `pass ${described[ps.type]}`;
+    fail("E_PROP_TYPE", `${type}.${k} takes ${described[ps.type]}, and it is given ${given}`, undefined, fix);
+  }
+
   const declared = new Set();
   // renamed maps each renamedFrom key to the key that took it.
   const renamed = new Map();
@@ -548,6 +585,12 @@
       const sec = hasSecret(props[k]);
       if (ps.secret && !sec && props[k] !== undefined) fail("E_SECRET_LITERAL", `${type}.${k} takes a secret handle, not a literal`);
       if (!ps.secret && !ps.secretOk && sec) fail("E_SECRET_LEAK", `${type}.${k} is not a secret prop`);
+      if (props[k] !== undefined) checkType(type, k, ps, props[k]);
+    }
+    // A prop given undefined is left out, as it is from the row.
+    const missing = Object.keys(schema.props).filter((k) => schema.props[k].required && props[k] === undefined);
+    if (missing.length) {
+      fail("E_MISSING_PROP", `${type} needs ${missing.length > 1 ? "the props" : "the prop"} ${missing.join(", ")}`, undefined, `add ${missing.join(", ")}`);
     }
     const deps = new Set();
     const sprops = ser(props, deps);
