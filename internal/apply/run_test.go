@@ -627,3 +627,180 @@ func TestRetryDeletesAndStops(t *testing.T) {
 		t.Errorf("apply cancelled in a retry = %+v", res)
 	}
 }
+
+func planned(v *View) string {
+	var out []string
+	for _, c := range v.Changes {
+		out = append(out, string(c.Action)+" "+c.Key)
+	}
+	return strings.Join(out, ",")
+}
+
+func (f *fixture) appliedSaved() (*View, Result) {
+	f.t.Helper()
+	ctx := context.Background()
+	proj := f.project()
+	v := f.runner.Plan(ctx, proj)
+	return v, f.runner.Apply(ctx, proj, NewSaved(v, proj, f.runner.State))
+}
+
+func TestAdoptTakesOverWithNoProviderCall(t *testing.T) {
+	f := newFixture(t)
+	f.fake.Add("bucket-7", "fake.s3.Bucket", `{"name":"assets"}`)
+	f.write(`const fake = steier.provider("./fake")
+const b = fake.s3.Bucket("assets", { name: "assets" }, { adopt: "bucket-7" })
+fake.dns.Record("www", { name: "www", value: b.arn })
+`)
+	v, res := f.appliedSaved()
+	if got := planned(v); got != "adopt fake.s3.Bucket:assets,create fake.dns.Record:www" || v.Changes[0].Physical != "bucket-7" {
+		t.Fatalf("plan = %s", got)
+	}
+	// The record's value is known from the import, so it is ready in the
+	// first round, and waits for the adoption only to record its gen.
+	if string(v.Changes[1].Props) != `{"name":"www","value":"arn:fake:bucket-7"}` {
+		t.Errorf("the record's props = %s", v.Changes[1].Props)
+	}
+	if res.Status != Converged || strings.Join(changed(res), ",") != "adopt fake.s3.Bucket:assets,create fake.dns.Record:www" {
+		t.Fatalf("apply = %+v", res)
+	}
+	for _, c := range f.fake.Calls() {
+		if strings.HasSuffix(c, "fake.s3.Bucket:assets") && !strings.HasPrefix(c, "import ") {
+			t.Errorf("the adoption called the provider: %v", f.fake.Calls())
+		}
+	}
+	row := f.runner.State.Get("fake.s3.Bucket:assets")
+	www := f.runner.State.Get("fake.dns.Record:www")
+	if row.Physical != "bucket-7" || row.Gen == 0 || string(row.Props) != `{"name":"assets"}` || www.DepGens["fake.s3.Bucket:assets"] != row.Gen {
+		t.Errorf("rows = %+v and %+v", row, www)
+	}
+	// The option can stay: with a row, adopt does nothing.
+	n := len(f.fake.Calls())
+	if again := f.mustConverge(); len(changed(again)) != 0 || len(f.calls(n)) != 0 {
+		t.Errorf("a second apply changed %v, calls %v", changed(again), f.calls(n))
+	}
+}
+
+func TestAdoptThenUpdateOrReplace(t *testing.T) {
+	f := newFixture(t)
+	f.fake.Add("bucket-7", "fake.s3.Bucket", `{"name":"assets","location":"eu"}`)
+	f.fake.Add("bucket-8", "fake.s3.Bucket", `{"name":"logs","location":"eu"}`)
+	f.write(`const fake = steier.provider("./fake")
+fake.s3.Bucket("assets", { name: "assets", location: "eu", versioning: true }, { adopt: "bucket-7" })
+fake.s3.Bucket("logs", { name: "logs", location: "us" }, { adopt: "bucket-8" })
+`)
+	n := len(f.fake.Calls())
+	v, res := f.appliedSaved()
+	if got := planned(v); got != "adopt fake.s3.Bucket:assets,update fake.s3.Bucket:assets,adopt fake.s3.Bucket:logs,replace fake.s3.Bucket:logs" {
+		t.Fatalf("plan = %s", got)
+	}
+	if res.Status != Converged {
+		t.Fatalf("apply = %+v", res)
+	}
+	var calls []string
+	for _, c := range f.calls(n) {
+		if !strings.HasPrefix(c, "import ") {
+			calls = append(calls, c)
+		}
+	}
+	sort.Strings(calls)
+	if got := strings.Join(calls, ","); got != "create fake.s3.Bucket:logs,delete fake.s3.Bucket:logs,update fake.s3.Bucket:assets" {
+		t.Errorf("calls = %s", got)
+	}
+	live := f.fake.Live()
+	if string(live["bucket-7"].Props) != `{"name":"assets","location":"eu","versioning":true}` {
+		t.Errorf("the update did not reach the adopted bucket: %+v", live["bucket-7"])
+	}
+	if _, ok := live["bucket-8"]; ok || f.runner.State.Get("fake.s3.Bucket:logs").Physical == "bucket-8" {
+		t.Errorf("the replace kept the adopted bucket")
+	}
+	if again := f.mustConverge(); len(changed(again)) != 0 {
+		t.Errorf("a second apply changed %v", changed(again))
+	}
+}
+
+func TestAdoptTakesWriteOnlyPropsFromTheProgram(t *testing.T) {
+	f := newFixture(t)
+	f.fake.Add("fn-1", "fake.lambda.Function", `{"code":"v1","dbUrl":{"$secret":"secret:other"}}`)
+	f.write(`steier.provider("./fake").lambda.Function("api", { code: "v1", dbUrl: steier.secret("db") }, { adopt: "fn-1" })` + "\n")
+	n := len(f.fake.Calls())
+	v, res := f.appliedSaved()
+	if got := planned(v); got != "adopt fake.lambda.Function:api" || strings.Join(v.Changes[0].Uncompared, ",") != "dbUrl" {
+		t.Fatalf("plan = %s, uncompared %v", got, v.Changes[0].Uncompared)
+	}
+	if res.Status != Converged || strings.Join(f.calls(n), ",") != "import fake.lambda.Function:api,import fake.lambda.Function:api" {
+		t.Fatalf("apply = %+v, calls %v", res, f.calls(n))
+	}
+	if row := f.runner.State.Get("fake.lambda.Function:api"); string(row.Props) != `{"code":"v1","dbUrl":{"$secret":"secret:db"}}` {
+		t.Errorf("the row holds %s, want the program's dbUrl", row.Props)
+	}
+	// From then on the row holds it, so a change of it updates.
+	f.write(`steier.provider("./fake").lambda.Function("api", { code: "v1", dbUrl: steier.secret("db2") }, { adopt: "fn-1" })` + "\n")
+	if v := f.runner.Plan(context.Background(), f.project()); planned(v) != "update fake.lambda.Function:api" {
+		t.Errorf("plan after a change of dbUrl = %s", planned(v))
+	}
+}
+
+func TestSavedPlanHoldsAnAdoption(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.fake.Add("bucket-7", "fake.s3.Bucket", `{"name":"assets"}`)
+	f.write(`steier.provider("./fake").s3.Bucket("assets", { name: "assets" }, { adopt: "bucket-7" })` + "\n")
+	proj := f.project()
+	v := f.runner.Plan(ctx, proj)
+	saved := NewSaved(v, proj, f.runner.State)
+	if len(saved.Branches) != 1 || saved.Branches[0]["fake.s3.Bucket:assets@bucket-7"] != engine.Adopt {
+		t.Fatalf("branches = %v", saved.Branches)
+	}
+	// What is live changed since the plan: the import at apply finds an
+	// update the plan did not approve.
+	f.fake.Add("bucket-7", "fake.s3.Bucket", `{"name":"renamed"}`)
+	res := f.runner.Apply(ctx, proj, saved)
+	if res.Status != Incomplete || !strings.Contains(res.Message, "update fake.s3.Bucket:assets") || f.runner.State.Len() != 0 {
+		t.Errorf("apply past the approved adoption = %+v", res)
+	}
+	// A plan that approves only the update, with no adoption, stops before
+	// the adoption.
+	onlyUpdate := &Saved{Stage: "dev", Fingerprint: Fingerprint(proj, f.runner.State),
+		Branches: []map[string]engine.Action{{"fake.s3.Bucket:assets": engine.Update}}}
+	if res := f.runner.Apply(ctx, proj, onlyUpdate); res.Status != Incomplete || !strings.Contains(res.Message, "adopt fake.s3.Bucket:assets@bucket-7") {
+		t.Errorf("apply of an unapproved adoption = %+v", res)
+	}
+	if _, res := f.appliedSaved(); res.Status != Converged || strings.Join(changed(res), ",") != "adopt fake.s3.Bucket:assets,update fake.s3.Bucket:assets" {
+		t.Errorf("apply of a fresh plan = %+v", res)
+	}
+}
+
+func TestRetainThenAdopt(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.write(`steier.provider("./fake").s3.Bucket("assets", { name: "assets" }, { retain: true })` + "\n")
+	f.mustConverge()
+	gen := f.runner.State.Get("fake.s3.Bucket:assets").Gen
+
+	// Leaving the program forgets it, and the plan names what it leaves
+	// live.
+	f.write(`steier.provider("./fake")` + "\n")
+	v, res := f.appliedSaved()
+	if len(v.Changes) != 1 || v.Changes[0].Action != engine.Forget || res.Status != Converged {
+		t.Fatalf("plan = %+v, apply = %+v", v.Changes, res)
+	}
+	physical := v.Changes[0].Physical
+
+	// adopt takes it back by that ID, with no provider call but the import.
+	n := len(f.fake.Calls())
+	f.write(`steier.provider("./fake").s3.Bucket("assets", { name: "assets" }, { retain: true, adopt: "` + physical + `" })` + "\n")
+	v, res = f.appliedSaved()
+	if planned(v) != "adopt fake.s3.Bucket:assets" || res.Status != Converged {
+		t.Fatalf("plan = %s, apply = %+v", planned(v), res)
+	}
+	row := f.runner.State.Get("fake.s3.Bucket:assets")
+	if row.Physical != physical || !row.Retain || row.Gen == gen || strings.Join(f.calls(n), ",") != "import fake.s3.Bucket:assets,import fake.s3.Bucket:assets" {
+		t.Errorf("row = %+v (gen was %d), calls %v", row, gen, f.calls(n))
+	}
+	if len(f.fake.Physicals()) != 1 {
+		t.Errorf("live = %v, want the one bucket", f.fake.Physicals())
+	}
+	if again := f.runner.Plan(ctx, f.project()); len(again.Changes) != 0 {
+		t.Errorf("plan after the adoption = %s", planned(again))
+	}
+}
