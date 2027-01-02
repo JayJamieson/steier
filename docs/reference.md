@@ -118,6 +118,7 @@ slicer.vm.File("env", { vm: web.hostname, path: "/etc/app.env", content: `DB=${c
 | `E_DUPLICATE_KEY` | Two resources share a key. |
 | `E_OPTION` | A resource's options name an option there is not, or give one in another form. `steier.outputs` without its stage, or with a path or stage not in its form. |
 | `E_RENAME` | A `renamedFrom` cannot move its row: both keys have one, the old key is still declared, or two resources name it. |
+| `E_RECREATE_AMBIGUOUS` | A plan deletes a resource of a type its schema marks `stateful`, such as a VM, while it creates one of the same type and props under another key. Add `renamedFrom`, or apply the delete and the create apart. |
 | `E_PROTECTED` | A plan, destroy or `stage rm` would delete or replace a protected resource. |
 | `E_ADOPT` | An `adopt` names a physical ID another row of the stage already has. Use `renamedFrom` instead. |
 | `E_NO_IMPORT` | An `adopt` of a type its provider cannot import. |
