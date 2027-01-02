@@ -61,6 +61,9 @@ function slicerClient(config) {
     async findVM(tag) {
       return (await c.listVMs(tag)).find((v) => v.tags.includes(tag)) ?? null;
     },
+    async vmNamed(hostname) {
+      return (await c.listVMs()).find((v) => v.hostname === hostname) ?? null;
+    },
     async createVM({ group, cpus, ramGb, tags, userdata }) {
       if (!group) {
         const gs = await c.groups();
@@ -134,10 +137,11 @@ const sha256On = async (c, hostname, path) =>
 
 const types = {
   "slicer.vm.VM": {
-    async apply({ tag, props, config }) {
+    async apply({ tag, props, config, prior }) {
       const c = slicerClient(config);
-      // Adopt a VM an interrupted run created before it could save state.
-      let vm = await c.findVM(tag);
+      // The VM the state has, which may be one adopted without the tag,
+      // or one an interrupted run created before it could save state.
+      let vm = (prior && (await c.vmNamed(prior.physical))) || (await c.findVM(tag));
       if (!vm) {
         vm = await c.createVM({
           group: props.group ?? config.group ?? "",
@@ -152,13 +156,31 @@ const types = {
     async destroy({ prior }) {
       await slicerClient(prior.config).deleteVM(prior.outputs.group, prior.physical);
     },
-    async refresh({ prior, tag }) {
-      const vm = await slicerClient(prior.config).findVM(tag);
+    async refresh({ prior }) {
+      const vm = await slicerClient(prior.config).vmNamed(prior.physical);
       if (!vm) return { exists: false };
       const drift = [];
-      if (vm.hostname !== prior.outputs.hostname) drift.push(`hostname is ${vm.hostname}, state has ${prior.outputs.hostname}`);
       if (vm.ip !== prior.outputs.ip) drift.push(`ip is ${vm.ip}, state has ${prior.outputs.ip}`);
       return { exists: true, drift, outputs: { hostname: vm.hostname, ip: vm.ip, group: vm.group } };
+    },
+    // A VM is adopted by its hostname. The daemon does not report cpus,
+    // ramGb or userdata, which the schema marks writeOnly. group is left
+    // out when it is the one a VM gets without it, as a program leaves it
+    // out, and so are steier's own tags.
+    async import({ config, physical }) {
+      const c = slicerClient(config);
+      const vm = await c.vmNamed(physical);
+      if (!vm) throw coded("E_NOT_FOUND", `no VM ${physical}`);
+      const props = {};
+      let fallback = config.group;
+      if (!fallback) {
+        const gs = await c.groups();
+        if (gs.length === 1) fallback = gs[0].name;
+      }
+      if (vm.group !== fallback) props.group = vm.group;
+      const tags = vm.tags.filter((t) => !t.startsWith("steier="));
+      if (tags.length) props.tags = tags;
+      return { physical: vm.hostname, props, outputs: { hostname: vm.hostname, ip: vm.ip, group: vm.group } };
     },
   },
 
@@ -232,6 +254,16 @@ export async function destroy(input) {
 export async function refresh(input) {
   return typeOf(input.type).refresh(input);
 }
+
+// import is a reserved word, so the function has another name. Only a VM
+// can be adopted: what a File, Exec or Download made is not a thing the
+// daemon can name.
+async function importThing(input) {
+  const t = typeOf(input.type);
+  if (!t.import) throw coded("E_NO_IMPORT", `${input.type} cannot be adopted. Only slicer.vm.VM can, by its hostname`);
+  return t.import(input);
+}
+export { importThing as import };
 
 export async function read({ type, config, args }) {
   if (type === "slicer.groups.getGroup") {
