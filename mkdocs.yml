@@ -58,8 +58,10 @@ nav:
       - Project files: project-files.md
       - Slicer provider: slicer.md
   - Extend steier:
-      - Writing a provider: providers.md
-      - Writing a state store: stores.md
+      - Write a provider: providers.md
+      - Provider API: provider-api.md
+      - Write a state store: stores.md
+      - State store API: store-api.md
   - Understand steier:
       - How steier works: how-it-works.md
       - Limitations: limitations.md

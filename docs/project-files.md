@@ -38,7 +38,7 @@ The project file. `steier init` writes it, and `steier stage new` and `steier st
 | `state.store` | with `state` | The store folder's path from the project, starting with `./` or `../`. |
 | `state.config` | no | Any JSON value, passed to the store as it is. Write a secret as a handle, `{ "$secret": "secret:<name>" }`, and set its value with `steier secret set`. |
 
-[Writing a state store](stores.md) is the contract for a store folder, and [Share state between machines](shared-state.md) shows how to use one.
+The [state store API](store-api.md) is the contract for a store folder, and [Share state between machines](shared-state.md) shows how to use one.
 
 ## steier.js
 

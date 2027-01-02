@@ -70,7 +70,7 @@ Slicer, in `providers/slicer`, is the first provider. See [Writing a provider](d
 
 ## Limitations
 
-- State is local to one machine unless `steier.json` names a state store. With a store, the stage lock is a lease in the state document, so a run on one machine locks out the others, and `steier abort` reaches it from anywhere. The lease expires by the clocks of the machines that share it, so keep those clocks in sync ([Writing a state store](docs/stores.md)). Secrets are always local.
+- State is local to one machine unless `steier.json` names a state store. With a store, the stage lock is a lease in the state document, so a run on one machine locks out the others, and `steier abort` reaches it from anywhere. The lease expires by the clocks of the machines that share it, so keep those clocks in sync ([Share state between machines](docs/shared-state.md#keep-clocks-in-sync)). Secrets are always local.
 - A remote provider comes from GitHub or an https archive. There is no registry, and steier uses no git.
 - Entry files are JavaScript, not TypeScript.
 - The local state file, and its stage lock, need a Unix system. A state store does not.
@@ -81,8 +81,9 @@ The documentation site is https://jayjamieson.github.io/steier/. Its pages are t
 
 - [The reference](docs/reference.md) covers what a program can say. `steier reference` prints it.
 - [How steier works](docs/how-it-works.md) covers how plan and apply work.
-- [Writing a provider](docs/providers.md) covers writing a provider.
-- [Writing a state store](docs/stores.md) covers keeping state somewhere other than `.steier/`.
+- [Write a provider](docs/providers.md) and the [provider API](docs/provider-api.md) cover writing a provider.
+- [Write a state store](docs/stores.md) and the [state store API](docs/store-api.md) cover keeping state somewhere other than `.steier/`.
+- [Limitations](docs/limitations.md) lists what steier cannot do yet.
 
 The API design is inspired by Thermite.
 
