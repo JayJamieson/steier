@@ -262,7 +262,7 @@ func (r *Runner) Apply(ctx context.Context, proj *engine.Project, approved *Save
 		for o := range results {
 			if o.err != nil {
 				if firstErr == nil {
-					firstErr = fmt.Errorf("%s %s: %s", o.d.Action, o.d.Key, firstLine(o.err))
+					firstErr = provider.WithCode(provider.Code(o.err), fmt.Errorf("%s %s: %s", o.d.Action, o.d.Key, firstLine(o.err)))
 				}
 				r.emit(Event{Kind: EventFailed, Round: round, Key: o.d.Key, Action: o.d.Action, Err: firstLine(o.err)})
 			} else {
