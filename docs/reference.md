@@ -31,6 +31,7 @@ slicer.vm.File("page", { /* props */ }, {
   protect: true,        // a plan or a destroy that would delete or replace it fails (E_PROTECTED)
   retain: true,         // leaving the program, or a destroy, forgets it and leaves it live
   renamedFrom: "slicer.vm.File:index",   // its old key: the same resource, moved, with no provider call
+  timeouts: { create: "30m", delete: "10m" },   // the longest each of create, update, delete may take
 })
 ```
 
@@ -38,6 +39,7 @@ slicer.vm.File("page", { /* props */ }, {
 - `protect` is steier's own guard, kept in the state, so it still holds once the program stops declaring the resource. Turning it on or off with nothing else changed is a `mark` in the plan, with no provider call. Taking it off is a deploy of its own: a plan that takes it off and replaces or deletes the resource fails. `steier stage rm` refuses a stage holding a protected resource, and `--force` forgets it, deleting nothing, as it does every other resource.
 - `retain`: once the resource leaves the program, or on a destroy, steier drops its row and calls no provider. The plan shows it as a `forget` and names its physical ID, so it can be found again. steier then knows nothing of it. A replace still deletes it: `protect` guards against that. `protect` is checked first: a resource that is both is neither deleted nor forgotten while it is protected. Turning `retain` on or off alone is a `mark`, as with `protect`.
 - `renamedFrom` is the key the resource had, with its component prefix, such as `slicer.vm.File:site/index`, and of the same type. The plan shows a `move`, and apply gives the row the new key with no provider call. The row keeps its generation, and rows that depended on the old key now name the new one, so nothing else changes. A prop that differs too is an update or a replace after the move. Once applied the option does nothing, and it can be taken off. When neither key has a row, as in a new stage or after a destroy, the resource is created. It is `E_RENAME` when both keys have a row, when the old key is still declared, or when two resources name the same old key.
+- `timeouts` takes `create`, `update` and `delete`, each a duration in whole numbers with units `h`, `m`, `s` or `ms`, such as `"30m"` or `"1h30m"`. One left out is the type's own, which `steier schema <type>` shows, and with neither a provider call has 20 minutes. A replace's delete keeps to the delete timeout and its create to the create timeout. A call past its timeout fails with `E_TIMEOUT`. What it started is left as a crash would leave it, and running apply again picks it up. The row keeps the option, so the delete after the program drops the resource keeps to it too. Changing only `timeouts` is a `mark`.
 - There is no other option. An unknown one, or a known one in another form, is `E_OPTION`.
 
 ## Known and pending values
@@ -80,6 +82,7 @@ Every `export` of `steier.js` is an output of the stack. `plan` and `apply` prin
 | `E_NONDETERMINISTIC` | The program read the clock or `Math.random`. A fixed `new Date(...)` is fine. |
 | `E_ASSET_MISSING` | `steier.asset` names a file that does not exist in the project. |
 | `E_PROGRAM` | The program wrote to a resource's outputs, or called `steier.provider` indirectly. |
+| `E_TIMEOUT` | At apply: a create, update or delete ran past its timeout. Apply again, or raise `timeouts`. |
 | `E_PLAN_STALE` | `apply --plan`: the program, a provider or the state changed since the plan. |
 | `E_STATE_CONFLICT` | Another run wrote the stage's state since this run read it. |
 
