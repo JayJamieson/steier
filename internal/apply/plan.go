@@ -21,7 +21,8 @@ import (
 )
 
 // Change is one thing a plan would do. Options are the declared ones, for
-// a change that records them. Physical names what a forget leaves live.
+// a change that records them. Physical names what a forget leaves live. A
+// move is keyed by the old key, and To is the new one.
 type Change struct {
 	Key      string          `json:"key"`
 	Action   engine.Action   `json:"action"`
@@ -29,6 +30,7 @@ type Change struct {
 	Props    json.RawMessage `json:"props,omitempty"`
 	Options  engine.Options  `json:"options,omitzero"`
 	Physical string          `json:"physical,omitempty"`
+	To       string          `json:"to,omitempty"`
 }
 
 // View is a plan as the user reads it: the changes of one pass against the
@@ -68,6 +70,10 @@ func NewView(pl *engine.Plan, st *state.State) *View {
 	declared := map[string]bool{}
 	for _, d := range p.Decls {
 		declared[d.Key] = true
+		if d.MoveFrom != "" {
+			declared[d.MoveFrom] = true
+			v.Changes = append(v.Changes, Change{Key: d.MoveFrom, Action: engine.Move, At: d.At, To: d.Key})
+		}
 		if d.Action != engine.Same {
 			v.Changes = append(v.Changes, Change{Key: d.Key, Action: d.Action, At: d.At, Props: d.Props, Options: d.Options})
 		}
@@ -101,6 +107,9 @@ func quiet(a engine.Action) bool { return a == engine.Same || a == engine.Mark }
 func markStale(decls []engine.Decl, rows map[string]*state.Row) {
 	for i, d := range decls {
 		row := rows[d.Key]
+		if d.MoveFrom != "" {
+			row = rows[d.MoveFrom]
+		}
 		if !quiet(d.Action) || row == nil {
 			continue
 		}

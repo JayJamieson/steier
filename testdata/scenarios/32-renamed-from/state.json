@@ -1,0 +1,3 @@
+{ "fake.s3.Bucket:old": { "props": {}, "gen": 1, "outputs": { "arn": "arn:fake:old", "region": "us-east-1", "port": 443, "tags": ["a"], "endpoint": { "host": "h", "port": 443 } } },
+  "fake.s3.Bucket:logs": { "props": {}, "gen": 2, "outputs": { "arn": "arn:fake:old", "region": "us-east-1", "port": 443, "tags": ["a"], "endpoint": { "host": "h", "port": 443 } } },
+  "fake.dns.Record:www": { "props": { "name": "www", "value": "arn:fake:old" }, "deps": ["fake.s3.Bucket:old"], "depGens": { "fake.s3.Bucket:old": 1 }, "gen": 3, "outputs": { "fqdn": "www.fake." } } }

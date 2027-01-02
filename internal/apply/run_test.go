@@ -378,3 +378,76 @@ func TestProtectComesBeforeRetain(t *testing.T) {
 		t.Errorf("destroy = %+v", res)
 	}
 }
+
+func TestRenamedFromMovesTheRow(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.write(`const fake = steier.provider("./fake")
+const b = fake.s3.Bucket("assets", { name: "assets" })
+fake.dns.Record("www", { name: "www", value: b.arn })
+`)
+	f.mustConverge()
+	old := *f.runner.State.Get("fake.s3.Bucket:assets")
+	n := len(f.fake.Calls())
+
+	f.write(`const fake = steier.provider("./fake")
+const b = steier.component("web", () => fake.s3.Bucket("media", { name: "assets" }, { renamedFrom: "fake.s3.Bucket:assets" }))
+fake.dns.Record("www", { name: "www", value: b.arn })
+`)
+	proj := f.project()
+	v := f.runner.Plan(ctx, proj)
+	if len(v.Changes) != 1 || v.Changes[0].Action != engine.Move || v.Changes[0].Key != "fake.s3.Bucket:assets" || v.Changes[0].To != "fake.s3.Bucket:web/media" {
+		t.Fatalf("plan = %+v", v.Changes)
+	}
+	res := f.runner.Apply(ctx, proj, NewSaved(v, proj, f.runner.State))
+	if res.Status != Converged || strings.Join(changed(res), ",") != "move fake.s3.Bucket:assets" {
+		t.Errorf("apply = %+v", res)
+	}
+	if got := f.calls(n); len(got) != 0 {
+		t.Errorf("the move called the provider: %v", got)
+	}
+	moved := f.runner.State.Get("fake.s3.Bucket:web/media")
+	www := f.runner.State.Get("fake.dns.Record:www")
+	if f.runner.State.Get("fake.s3.Bucket:assets") != nil || moved == nil || moved.Gen != old.Gen || moved.Physical != old.Physical {
+		t.Errorf("moved row = %+v, was %+v", moved, old)
+	}
+	if strings.Join(www.Deps, ",") != "fake.s3.Bucket:web/media" || www.DepGens["fake.s3.Bucket:web/media"] != old.Gen {
+		t.Errorf("the dependent still names the old key: %+v", www)
+	}
+	again := f.mustConverge()
+	if again.Rounds != 1 || len(changed(again)) != 0 || len(f.calls(n)) != 0 {
+		t.Errorf("a second apply changed %v in %d rounds, calls %v", changed(again), again.Rounds, f.calls(n))
+	}
+}
+
+func TestSavedPlanApprovesAMoveAndAnUpdate(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.write(`steier.provider("./fake").s3.Bucket("assets", { name: "assets" })` + "\n")
+	f.mustConverge()
+	n := len(f.fake.Calls())
+	f.write(`steier.provider("./fake").s3.Bucket("media", { name: "media" }, { renamedFrom: "fake.s3.Bucket:assets" })` + "\n")
+	proj := f.project()
+	v := f.runner.Plan(ctx, proj)
+	var got []string
+	for _, c := range v.Changes {
+		got = append(got, string(c.Action)+" "+c.Key)
+	}
+	if strings.Join(got, ",") != "move fake.s3.Bucket:assets,update fake.s3.Bucket:media" {
+		t.Fatalf("plan = %v", got)
+	}
+	res := f.runner.Apply(ctx, proj, NewSaved(v, proj, f.runner.State))
+	if res.Status != Converged || strings.Join(f.calls(n), ",") != "update fake.s3.Bucket:media" {
+		t.Errorf("apply = %+v, calls %v", res, f.calls(n))
+	}
+
+	// A plan approving only the move stops before the update.
+	f.write(`steier.provider("./fake").s3.Bucket("assets", { name: "assets" }, { renamedFrom: "fake.s3.Bucket:media" })` + "\n")
+	proj = f.project()
+	onlyMove := &Saved{Stage: "dev", Fingerprint: Fingerprint(proj, f.runner.State),
+		Branches: []map[string]engine.Action{{"fake.s3.Bucket:media": engine.Move}}}
+	res = f.runner.Apply(ctx, proj, onlyMove)
+	if res.Status != Incomplete || !strings.Contains(res.Message, "update fake.s3.Bucket:assets") || f.runner.State.Get("fake.s3.Bucket:assets") == nil {
+		t.Errorf("apply past the approved move = %+v", res)
+	}
+}
