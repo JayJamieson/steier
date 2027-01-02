@@ -64,6 +64,17 @@ function slicerClient(config) {
     async vmNamed(hostname) {
       return (await c.listVMs()).find((v) => v.hostname === hostname) ?? null;
     },
+    // The VM a row names: the one with its tag, else one at its hostname
+    // that no resource of this stage tagged, as an adopted VM is. Slicer
+    // reuses hostnames, so a VM another resource of the stage made there
+    // is not this one.
+    async vmFor({ tag, project, stage }, hostname) {
+      const vms = await c.listVMs();
+      const ours = `steier=${project}/${stage}/`;
+      return vms.find((v) => v.tags.includes(tag))
+        ?? (hostname ? vms.find((v) => v.hostname === hostname && !v.tags.some((t) => t.startsWith(ours))) : undefined)
+        ?? null;
+    },
     async createVM({ group, cpus, ramGb, tags, userdata }) {
       if (!group) {
         const gs = await c.groups();
@@ -137,11 +148,12 @@ const sha256On = async (c, hostname, path) =>
 
 const types = {
   "slicer.vm.VM": {
-    async apply({ tag, props, config, prior }) {
+    async apply(input) {
+      const { tag, props, config, prior } = input;
       const c = slicerClient(config);
-      // The VM the state has, which may be one adopted without the tag,
-      // or one an interrupted run created before it could save state.
-      let vm = (prior && (await c.vmNamed(prior.physical))) || (await c.findVM(tag));
+      // The VM the state has, or one an interrupted run created before it
+      // could save state.
+      let vm = await c.vmFor(input, prior?.physical);
       if (!vm) {
         vm = await c.createVM({
           group: props.group ?? config.group ?? "",
@@ -156,8 +168,9 @@ const types = {
     async destroy({ prior }) {
       await slicerClient(prior.config).deleteVM(prior.outputs.group, prior.physical);
     },
-    async refresh({ prior }) {
-      const vm = await slicerClient(prior.config).vmNamed(prior.physical);
+    async refresh(input) {
+      const { prior } = input;
+      const vm = await slicerClient(prior.config).vmFor(input, prior.physical);
       if (!vm) return { exists: false };
       const drift = [];
       if (vm.ip !== prior.outputs.ip) drift.push(`ip is ${vm.ip}, state has ${prior.outputs.ip}`);

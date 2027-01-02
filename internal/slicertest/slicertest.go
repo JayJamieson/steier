@@ -263,6 +263,14 @@ func (s *Server) AddVM(group string, tags ...string) string {
 	return v.Hostname
 }
 
+// SetTags replaces a VM's tags, as when Slicer gives a deleted VM's
+// hostname to a new one.
+func (s *Server) SetTags(hostname string, tags ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.vms[hostname].Tags = tags
+}
+
 // RemoveVM deletes a VM behind steier's back.
 func (s *Server) RemoveVM(hostname string) {
 	s.mu.Lock()
