@@ -157,6 +157,9 @@ const (
 	Object  Kind = "object"
 )
 
+// kinds are the types a field may have.
+var kinds = []Kind{String, Number, Boolean, List, Map, Object}
+
 // Field describes one prop, output, config key or read argument. The flags
 // other than Type apply only where their comment says.
 type Field struct {
@@ -268,8 +271,30 @@ var (
 	codeName  = regexp.MustCompile(`^E_[A-Z0-9_]+$`)
 )
 
+// checkKind reports a field, or an element or member it describes, whose
+// type is not one of the kinds.
+func checkKind(where string, f Field) error {
+	if !slices.Contains(kinds, f.Type) {
+		return fmt.Errorf("schema: %s has type %q, which is none of string, number, boolean, list, map and object", where, f.Type)
+	}
+	if f.Of != nil && f.Of.Type != "" {
+		if err := checkKind(where+"[]", *f.Of); err != nil {
+			return err
+		}
+	}
+	for _, m := range f.Fields {
+		if m.Type == "" {
+			continue
+		}
+		if err := checkKind(where+"."+m.Name, m); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Check reports the first problem with the schema: a name that is not a
-// lowercase identifier, a field with no type, an echo that names no string
+// lowercase identifier, a field with no type or one of no kind, an echo that names no string
 // prop, a timeout that is not a duration, a transient code that is not an
 // E_ code, writeOnly on a field that is not a prop, required on a field
 // that is neither config nor a prop, or config on a provider with no types
@@ -285,6 +310,9 @@ func (s Schema) Check() error {
 		for _, f := range fs {
 			if f.Type == "" {
 				return fmt.Errorf("schema: %s.%s has no type", where, f.Name)
+			}
+			if err := checkKind(where+"."+f.Name, f); err != nil {
+				return err
 			}
 			if f.WriteOnly && !strings.HasSuffix(where, ".props") {
 				return fmt.Errorf("schema: %s.%s is writeOnly, which only a prop can be", where, f.Name)

@@ -172,3 +172,16 @@ func TestSchemaComponentsOnlyAndRequired(t *testing.T) {
 		}
 	}
 }
+
+func TestSchemaKinds(t *testing.T) {
+	for bad, msg := range map[string]string{
+		`{"name":"fake","types":{"a.B":{"props":{"p":{"type":"strng"}},"outputs":{}}}}`:                                "a.B.props.p has type \"strng\"",
+		`{"name":"fake","config":{"c":{"type":"text"}},"types":{"a.B":{"props":{},"outputs":{}}}}`:                     "config.c has type \"text\"",
+		`{"name":"fake","types":{"a.B":{"props":{},"outputs":{"o":{"type":"list","of":{"type":"int"}}}}}}`:             "a.B.outputs.o[] has type \"int\"",
+		`{"name":"fake","types":{"a.B":{"props":{},"outputs":{"o":{"type":"object","fields":{"m":{"type":"str"}}}}}}}`: "a.B.outputs.o.m has type \"str\"",
+	} {
+		if _, err := ParseSchema([]byte(bad)); err == nil || !strings.Contains(err.Error(), msg) {
+			t.Errorf("%s: err = %v, want %q", bad, err, msg)
+		}
+	}
+}
