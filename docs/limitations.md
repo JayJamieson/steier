@@ -126,7 +126,9 @@ An apply that has not converged after 50 rounds fails with `gave up after 50 rou
 
 A create, update or delete with no `timeouts` option and no timeout in its type's schema fails with `E_TIMEOUT` after 20 minutes. A read, an import and a refresh always have 20 minutes.
 
-Set the `timeouts` option on a resource that takes longer.
+Each request a driver sends through `steier:http` also has a limit, 10 minutes unless the driver sets `timeout`. A request past it fails the call with `E_HTTP`, whatever the `timeouts` option says. The Slicer driver sets a longer limit only on a VM create, so a Slicer Exec whose command runs longer than 10 minutes fails.
+
+Set the `timeouts` option on a resource that takes longer, when each of its driver's requests finishes within the request's limit.
 
 ## Drift and adoption
 

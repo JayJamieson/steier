@@ -190,6 +190,7 @@ A name with no group fails the read with `E_NOT_FOUND`, and the message lists th
 ## Limits
 
 - The schema sets no `timeouts` and no `transient` codes. Each call has 20 minutes unless the resource's `timeouts` option says otherwise, and the `retry` option never tries a Slicer call again.
+- Each request to the daemon also has its own limit: 11 minutes for a VM create, and 10 minutes for every other request, such as the one that runs an Exec's command. A request past its limit fails the call with `E_HTTP`, and a `timeouts` option longer than the limit does not change that. An Exec whose command runs longer than 10 minutes fails.
 - Every VM prop replaces the VM. There is no way to resize a VM in place.
 - `cpus`, `ramGb` and `userdata` are not read back, so a change to them outside steier is not drift.
 - Only a VM can be adopted. `adopt` finds a VM by hostname alone, so it also finds a VM another stack or stage made.
