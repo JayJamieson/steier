@@ -229,9 +229,8 @@ func outputsOf(typ, id, name, propName string, tags []string) (map[string]any, e
 }
 
 // Add makes a resource of the type typ, such as "fake.s3.Bucket", with
-// props, as something steier did not make would be, and returns its
-// physical ID.
-func (p *Provider) Add(typ, props string) string {
+// props under the physical ID id, as something steier did not make.
+func (p *Provider) Add(id, typ, props string) {
 	var in struct {
 		Name string   `json:"name"`
 		Tags []string `json:"tags"`
@@ -241,14 +240,11 @@ func (p *Provider) Add(typ, props string) string {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.next++
-	id := fmt.Sprintf("made-%d", p.next)
 	out, err := outputsOf(typ, id, id, in.Name, in.Tags)
 	if err != nil {
 		panic(err)
 	}
 	p.live[id] = &Resource{Type: typ, Props: json.RawMessage(props), Outputs: out}
-	return id
 }
 
 // Import reports what is live under req.Physical, with its props but those

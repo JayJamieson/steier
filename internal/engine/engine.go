@@ -59,6 +59,9 @@ const (
 	// Move gives a row a new key, the declaration's renamedFrom, with no
 	// provider call. A change of it is keyed by the old key.
 	Move Action = "move"
+	// Adopt records a row for what a declaration's adopt option found
+	// live, with no provider call. An update or replace may follow it.
+	Adopt Action = "adopt"
 )
 
 // Options are what a declaration's third argument says, besides dependsOn,
@@ -77,6 +80,9 @@ type Options struct {
 	// Retry is how many times a create, update or delete is tried when it
 	// fails with an error its provider declares transient.
 	Retry Retry `json:"retry,omitzero"`
+	// Adopt is the physical ID of a thing to take over when the key has
+	// no row.
+	Adopt string `json:"adopt,omitempty"`
 }
 
 // Retry is the retry option. Zero attempts is the default, one try.
@@ -98,7 +104,20 @@ type Decl struct {
 	// still has its old key, Options.RenamedFrom. Action is what applying
 	// the declaration does once that row has moved.
 	MoveFrom string `json:"moveFrom,omitempty"`
-	At       string `json:"at"`
+	// Adopt is set while the key has no row and Options.Adopt found a
+	// thing live. Action is what applying the declaration does once the
+	// adoption has recorded it.
+	Adopt *Adoption `json:"adopt,omitempty"`
+	At    string    `json:"at"`
+}
+
+// Adoption is the row an adopt records: what the import found, with the
+// program's value for each writeOnly prop, which Uncompared names.
+type Adoption struct {
+	Physical   string          `json:"physical"`
+	Props      json.RawMessage `json:"props"`
+	Outputs    json.RawMessage `json:"outputs"`
+	Uncompared []string        `json:"uncompared,omitempty"`
 }
 
 // Resolved reports whether the declaration holds no pending value, so it can
@@ -116,6 +135,17 @@ type ReadReq struct {
 	Key      string          `json:"key"`
 }
 
+// ImportReq is what an adopt asks the provider to import. Lookup is its
+// key in Lookups.Imports.
+type ImportReq struct {
+	Type     string          `json:"type"`
+	Provider string          `json:"provider"`
+	Key      string          `json:"key"`
+	Config   json.RawMessage `json:"config"`
+	Physical string          `json:"physical"`
+	Lookup   string          `json:"lookup"`
+}
+
 // StopKind says why a pass ended early.
 type StopKind string
 
@@ -124,20 +154,22 @@ const (
 	StopPlain   StopKind = "plain"   // any other use of a pending value
 	StopRead    StopKind = "read"    // a read the engine has not served
 	StopAsset   StopKind = "asset"   // an asset the engine has not hashed
+	StopImport  StopKind = "import"  // an adopt the engine has not imported
 	StopError   StopKind = "error"   // the program broke a rule, with Code
 )
 
 // Stop is where and why a pass ended early.
 type Stop struct {
-	Kind    StopKind `json:"kind"`
-	Code    string   `json:"code,omitempty"`
-	Key     string   `json:"key,omitempty"`
-	Why     string   `json:"why,omitempty"`
-	Message string   `json:"message,omitempty"`
-	At      string   `json:"at"`
-	Refs    []string `json:"refs,omitempty"`
-	Read    *ReadReq `json:"read,omitempty"`
-	Path    string   `json:"path,omitempty"`
+	Kind    StopKind   `json:"kind"`
+	Code    string     `json:"code,omitempty"`
+	Key     string     `json:"key,omitempty"`
+	Why     string     `json:"why,omitempty"`
+	Message string     `json:"message,omitempty"`
+	At      string     `json:"at"`
+	Refs    []string   `json:"refs,omitempty"`
+	Read    *ReadReq   `json:"read,omitempty"`
+	Import  *ImportReq `json:"import,omitempty"`
+	Path    string     `json:"path,omitempty"`
 }
 
 // Pass is the result of running the program once.
@@ -171,16 +203,26 @@ type AssetResult struct {
 	Error *Failure `json:"error,omitempty"`
 }
 
+// ImportResult is a served import.
+type ImportResult struct {
+	Physical string          `json:"physical,omitempty"`
+	Props    json.RawMessage `json:"props,omitempty"`
+	Outputs  json.RawMessage `json:"outputs,omitempty"`
+	Error    *Failure        `json:"error,omitempty"`
+}
+
 // Lookups holds what the engine has served to the program: reads by their
-// key and assets by path. Reusing one across passes serves each once.
+// key, assets by path and imports by their lookup. Reusing one across
+// passes serves each once.
 type Lookups struct {
-	Reads  map[string]ReadResult
-	Assets map[string]AssetResult
+	Reads   map[string]ReadResult
+	Assets  map[string]AssetResult
+	Imports map[string]ImportResult
 }
 
 // NewLookups returns empty lookups.
 func NewLookups() *Lookups {
-	return &Lookups{Reads: map[string]ReadResult{}, Assets: map[string]AssetResult{}}
+	return &Lookups{Reads: map[string]ReadResult{}, Assets: map[string]AssetResult{}, Imports: map[string]ImportResult{}}
 }
 
 // Project is a loaded program: every .js file rewritten, in memory, and
@@ -346,6 +388,7 @@ func (e *Engine) runPass(ctx context.Context, proj *Project, assume map[string]b
 	aj, _ := json.Marshal(assume)
 	rj, _ := json.Marshal(lk.Reads)
 	asj, _ := json.Marshal(lk.Assets)
+	ij, _ := json.Marshal(lk.Imports)
 	stage, _ := json.Marshal(proj.Stage)
 	names, _ := json.Marshal(proj.names)
 	install := sandbox.InstallerFunc(func(h sandbox.Host) error {
@@ -386,7 +429,7 @@ func (e *Engine) runPass(ctx context.Context, proj *Project, assume map[string]b
 				return err
 			}
 		}
-		for name, v := range map[string]string{"__ASSUME": string(aj), "__STATE": string(state), "__SCHEMA": string(proj.Schema), "__READS": string(rj), "__ASSETS": string(asj), "__STAGE": string(stage), "__PROVIDER_NAMES": string(names)} {
+		for name, v := range map[string]string{"__ASSUME": string(aj), "__STATE": string(state), "__SCHEMA": string(proj.Schema), "__READS": string(rj), "__ASSETS": string(asj), "__IMPORTS": string(ij), "__STAGE": string(stage), "__PROVIDER_NAMES": string(names)} {
 			if err := g.Set(ctx, name, v); err != nil {
 				return err
 			}
@@ -411,8 +454,8 @@ func (e *Engine) runPass(ctx context.Context, proj *Project, assume map[string]b
 	return p
 }
 
-// Pass runs the program, serving the reads and assets it asks for until it
-// gets past them.
+// Pass runs the program, serving the reads, assets and imports it asks for
+// until it gets past them. Each is served off the sandbox, between passes.
 func (e *Engine) Pass(ctx context.Context, proj *Project, assume map[string]bool, state json.RawMessage, lk *Lookups) Pass {
 	for {
 		p := e.runPass(ctx, proj, assume, state, lk)
@@ -420,6 +463,9 @@ func (e *Engine) Pass(ctx context.Context, proj *Project, assume map[string]bool
 		case p.Stop != nil && p.Stop.Kind == StopRead:
 			r := p.Stop.Read
 			lk.Reads[r.Key] = e.read(ctx, proj, *r)
+		case p.Stop != nil && p.Stop.Kind == StopImport:
+			r := p.Stop.Import
+			lk.Imports[r.Lookup] = e.importThing(ctx, proj, *r)
 		case p.Stop != nil && p.Stop.Kind == StopAsset:
 			var res AssetResult
 			hash, err := assetHash(proj.Dir, p.Stop.Path)
@@ -448,6 +494,22 @@ func (e *Engine) read(ctx context.Context, proj *Project, r ReadReq) ReadResult 
 		return ReadResult{Error: &Failure{code, err.Error()}}
 	}
 	return ReadResult{Value: val}
+}
+
+func (e *Engine) importThing(ctx context.Context, proj *Project, r ImportReq) ImportResult {
+	p, ok := proj.Providers.Lookup(r.Provider)
+	if !ok {
+		return ImportResult{Error: &Failure{"E_UNKNOWN_PROVIDER", "no provider " + r.Provider}}
+	}
+	res, err := p.Import(ctx, provider.ImportRequest{Env: e.Env, Type: r.Type, Key: r.Key, Config: r.Config, Physical: r.Physical})
+	if err != nil {
+		code := provider.Code(err)
+		if code == "" {
+			code = "E_IMPORT"
+		}
+		return ImportResult{Error: &Failure{code, fmt.Sprintf("adopt %s of %s: %v", r.Physical, r.Key, err)}}
+	}
+	return ImportResult{Physical: res.Physical, Props: res.Props, Outputs: res.Outputs}
 }
 
 // Plan is a pass and, when it ended at a boolean cut, a preview of each

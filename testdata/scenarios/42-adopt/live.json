@@ -1,0 +1,3 @@
+{ "bucket-7": { "type": "fake.s3.Bucket", "props": { "name": "assets" } },
+  "bucket-8": { "type": "fake.s3.Bucket", "props": { "name": "logs", "versioning": false } },
+  "fn-1": { "type": "fake.lambda.Function", "props": { "code": "v1", "dbUrl": { "$secret": "secret:old" } } } }
