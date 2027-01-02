@@ -332,3 +332,6 @@
       create  site.page.Page:blog/page props={"title":"blog on example.com"}  (site/components.js:2)
       uses ../core@dev domain
       complete, outputs={"outputs":{"blog":{"$pending":"site.page.Page:blog/page.url"}},"deps":["site.page.Page:blog/page"]}
+== 69-component-reads-outputs
+   expect: E_PROGRAM at site/components.js:2, as a component reads no other stack: its caller passes what it needs. 
+      E_PROGRAM at site/components.js:2: a provider's components read no other stack. Pass what a component needs from steier.outputs in its arguments
