@@ -6,7 +6,8 @@ A project is a directory with `steier.json` and an entry module, `steier.js`. Th
 
 | Name | What it does |
 | --- | --- |
-| `steier.provider(source, config)` | The provider `source` names, such as `steier.provider("./providers/slicer", { url: "/run/slicer.sock", token: steier.secret("slicer_token") })`. `source` is a folder of the project, a GitHub folder at a ref or an archive URL, written so steier finds it without running the program: see Providers below. Its types and reads hang off the result: `slicer.vm.VM(...)`, `slicer.groups.getGroup(...)`. `config` is passed to every call, and may hold secret handles where the provider's schema allows them. |
+| `steier.provider(source, config)` | The provider `source` names, such as `steier.provider("./providers/slicer", { url: "/run/slicer.sock", token: steier.secret("slicer_token") })`. `source` is a folder of the project, a GitHub folder at a ref or an archive URL, written so steier finds it without running the program: see Providers below. Its types, reads and components hang off the result: `slicer.vm.VM(...)`, `slicer.groups.getGroup(...)`, `site.StaticSite("blog", { slicer })`. `config` is passed to every call, and may hold secret handles where the provider's schema allows them. A type or read of an instance whose config lacks a field the schema marks `required` is `E_PROVIDER_NEEDS_CONFIG`. |
+| `steier.provider(source)` | The same as `{}` for config. A provider with only components, and no types or reads, takes no config: config for it, even `{}`, is `E_PROVIDER_NO_CONFIG`. |
 | `steier.secret(name)` | A handle to a secret, never its value. Only props marked `secretOk` or `secret` take it, alone or inside a template string. The value comes from `STEIER_SECRET_<NAME>` or from `steier secret set <name>`. |
 | `steier.asset(path)` | A file in the project, as `{ path, hash }`. Pass it to a prop that copies files, such as `source` of `slicer.vm.File`. Editing the file changes the hash, so the resource updates. |
 | `steier.outputs(path, { stage })` | Another stack's outputs as of its last apply, as plain data, such as `steier.outputs("../core", { stage: steier.stage })`. `path` is the other project's directory from this one's, starting with `./` or `../`, or `"."` for this project. `stage` is always written: `steier.stage` for the stage being planned, or a stage's name such as `"prod"`. See "Other stacks". |
@@ -46,6 +47,15 @@ slicer.vm.File("page", { /* props */ }, {
 - `retry` counts tries, the first included, of a create, update or delete that fails with an error its provider declares transient, such as a rate limit. It waits 1s before the second try and doubles the wait each time, up to 30s. Any other error, and a call past its timeout, is not tried again. Without the option a call is tried once. A failure after the last try says how many there were. `steier abort` and Ctrl-C stop the retries. The row keeps the option, as it keeps `timeouts`, and changing only `retry` is a `mark`.
 - `adopt` is the physical ID of a thing that exists, such as a VM's hostname, for the resource to take over when its key has no row. The plan asks the provider what is live under that ID, and shows an `adopt`. Apply records a row from it with no provider call, so the thing becomes the resource, with a new generation. A prop that differs from what is live is an update after the adoption, in the same plan, and a `replace` prop that differs is a replace, which deletes the adopted thing. A prop the platform never gives back, such as a password, is `writeOnly` in `steier schema <type>`: the adoption takes the program's value for it and the plan lists it as `uncompared`. From then on the row holds it, so a later change of it updates or replaces as usual. Once the key has a row the option does nothing, and it can stay. `retain` and `adopt` go together: the physical ID a forget prints is what an adopt takes back. The ID must be known before apply: one known only after apply is `E_OPTION`. A provider that cannot import the type fails the plan with `E_NO_IMPORT`, and an ID another row of the stage already has with `E_ADOPT`, since two rows would delete one thing twice. Use `renamedFrom` to give a row a new key.
 - There is no other option. An unknown one, or a known one in another form, is `E_OPTION`.
+
+## Components
+
+```js
+const site = steier.provider("github.com/acme/web/site@v1")   // a provider with only components
+export const blog = site.StaticSite("blog", { slicer, page })   // keys inside start with blog/
+```
+
+A provider's `components.js` exports its components, and a program calls them on an instance of the provider. A component gets the ID, one object of arguments and the instance it was called on, and runs as `steier.component(id, ...)` would run it. It loads no provider of its own: the caller passes the instances it uses in the arguments. A component is program code, so pending values, cuts and the secret rules work inside it as in the program, and an error inside one names its file in the provider folder. `steier schema` lists each provider's components, and `docs/providers.md` is the contract for writing them.
 
 ## Known and pending values
 
@@ -88,16 +98,19 @@ slicer.vm.File("env", { vm: web.hostname, path: "/etc/app.env", content: `DB=${c
 | Code | Meaning |
 | --- | --- |
 | `E_UNKNOWN_PROVIDER` | `steier.provider` was reached in a way the loader could not see. Call it directly, with its source written out. |
-| `E_PROVIDER_SOURCE` | A source that is not a literal, a conditional on `steier.stage` between sources or a top-level `const` bound to one, or that is none of the forms. |
-| `E_PROVIDER_LOAD` | A source names no provider: no folder with `schema.json` and `driver.js` at the path, in the repository or in the archive. |
+| `E_PROVIDER_SOURCE` | A source that is not a literal, a conditional on `steier.stage` between sources or a top-level `const` bound to one, or that is none of the forms. Or a `steier.provider` call in a provider's components, which load none. |
+| `E_PROVIDER_LOAD` | A source names no provider steier can use: no folder with `schema.json` at the path, in the repository or in the archive, no `driver.js` for its types and reads, nothing offered at all, or a `components.js` export that is not a function, is the default, or has the name of a service of the provider's types. |
+| `E_PROVIDER_NO_CONFIG` | Config for a provider with only components. Call `steier.provider` with its source alone. |
+| `E_PROVIDER_NEEDS_CONFIG` | A type or read of an instance whose config lacks a field the schema marks `required`. Give the instance the config `steier schema <provider>` lists. |
+| `E_IMPORT` | An import in a provider's components that is not a module of its folder, by a path starting with `./` or `../`, or is an `import()`. Or an import in the program of a module in a provider folder. |
 | `E_PROVIDER_UNLOCKED` | A remote source with no pin in `steier.lock`. Run `steier lock`. |
 | `E_PROVIDER_VERSION_CONFLICT` | One stage names two sources that give one provider name. Name one source for it everywhere. |
 | `E_PROVIDER_FETCH` | `steier lock` or a fetch of a pin failed: the host, the ref, or an archive steier refuses. |
 | `E_LOCK_MISMATCH` | A fetched or cached folder does not have the digest its pin holds. |
-| `E_UNKNOWN_TYPE` | The provider has no such type or read. |
+| `E_UNKNOWN_TYPE` | The provider has no such type, read or component. |
 | `E_UNKNOWN_PROP` | The type has no such prop, or the provider no such config key. |
 | `E_NO_SUCH_ATTR` | The type has no such output. |
-| `E_ID_DERIVED` | A resource ID is built from a resource output. |
+| `E_ID_DERIVED` | A resource's or component's ID is built from a resource output. |
 | `E_DUPLICATE_KEY` | Two resources share a key. |
 | `E_OPTION` | A resource's options name an option there is not, or give one in another form. `steier.outputs` without its stage, or with a path or stage not in its form. |
 | `E_RENAME` | A `renamedFrom` cannot move its row: both keys have one, the old key is still declared, or two resources name it. |
@@ -115,7 +128,7 @@ slicer.vm.File("env", { vm: web.hostname, path: "/etc/app.env", content: `DB=${c
 | `E_HAS_CONSUMERS` | A plan drops an output another stack uses, or a destroy or `stage rm` meets a stack another reads. Change that stack first. |
 | `E_SECRET_OUTPUT` | Another stack's output holds a secret handle. Set the secret in this stack and use `steier.secret`. |
 | `E_ASSET_MISSING` | `steier.asset` names a file that does not exist in the project. |
-| `E_PROGRAM` | The program wrote to a resource's outputs, or called `steier.provider` indirectly. |
+| `E_PROGRAM` | The program wrote to a resource's outputs, called `steier.provider` indirectly, or called a component with other than a string ID and one object of arguments. |
 | `E_TIMEOUT` | At apply: a create, update or delete ran past its timeout. Apply again, or raise `timeouts`. |
 | `E_PLAN_STALE` | `apply --plan`: the program, a provider, a provider's pin, the state or another stack's output the plan used changed since the plan. |
 | `E_STATE_CONFLICT` | Another run wrote the stage's state since this run read it, and changed more than `consumers` or `lease.abort` (see "Writers without the lock" in `docs/stores.md`). |
@@ -123,7 +136,7 @@ slicer.vm.File("env", { vm: web.hostname, path: "/etc/app.env", content: `DB=${c
 
 ## Providers
 
-A provider is a folder with `schema.json` and `driver.js`. The name in `schema.json` is the first part of every type and key it offers. `docs/providers.md` is the contract for writing one. A program names it by its source:
+A provider is a folder with `schema.json` and `driver.js`, and may have a `components.js`. One with only components needs no `driver.js`. The name in `schema.json` is the first part of every type and key it offers. `docs/providers.md` is the contract for writing one. A program names it by its source:
 
 | Source | Is |
 | --- | --- |
