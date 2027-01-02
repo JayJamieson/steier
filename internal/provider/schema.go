@@ -38,6 +38,10 @@ type Schema struct {
 	Transient []string `json:"transient,omitempty"`
 }
 
+// ComponentsOnly reports whether the provider offers no types and no
+// reads, so a program loads it only for its components, without config.
+func (s Schema) ComponentsOnly() bool { return len(s.Types) == 0 && len(s.Reads) == 0 }
+
 // IsTransient reports whether code is transient for the type with the full
 // name typ: the provider's or the type's Transient lists it.
 func (s Schema) IsTransient(typ, code string) bool {
@@ -161,6 +165,10 @@ type Field struct {
 	// SecretOK (props): the prop may hold a secret handle, alone or joined
 	// with text. Decode it into Text. Any other prop refuses one.
 	SecretOK bool `json:"secretOk,omitempty"`
+	// Required (config): a type or read of an instance whose config lacks
+	// the field is E_PROVIDER_NEEDS_CONFIG. The instance's components still
+	// work without it.
+	Required bool `json:"required,omitempty"`
 	// WriteOnly (props): the platform takes the prop and never gives it
 	// back, so an import cannot report it. An adoption takes the
 	// program's value for it.
@@ -258,10 +266,14 @@ var (
 // Check reports the first problem with the schema: a name that is not a
 // lowercase identifier, a field with no type, an echo that names no string
 // prop, a timeout that is not a duration, a transient code that is not an
-// E_ code, or writeOnly on a field that is not a prop.
+// E_ code, writeOnly on a field that is not a prop, required on a field
+// that is not config, or config on a provider with no types and no reads.
 func (s Schema) Check() error {
 	if !validName.MatchString(s.Name) {
 		return fmt.Errorf("schema: name %q must be a lowercase identifier, such as \"slicer\"", s.Name)
+	}
+	if s.ComponentsOnly() && len(s.Config) > 0 {
+		return fmt.Errorf("schema: %s has config but no types or reads to use it", s.Name)
 	}
 	check := func(where string, fs Fields) error {
 		for _, f := range fs {
@@ -270,6 +282,9 @@ func (s Schema) Check() error {
 			}
 			if f.WriteOnly && !strings.HasSuffix(where, ".props") {
 				return fmt.Errorf("schema: %s.%s is writeOnly, which only a prop can be", where, f.Name)
+			}
+			if f.Required && where != "config" {
+				return fmt.Errorf("schema: %s.%s is required, which only a config field can be", where, f.Name)
 			}
 		}
 		return nil
