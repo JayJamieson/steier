@@ -1,6 +1,6 @@
 # steier reference
 
-A project is a directory with `steier.json` and an entry module, `steier.js`. The program is ordinary JavaScript (ES modules, imports of other `.js` files in the project). It declares what should exist. `steier apply` makes it so.
+A project is a directory with `steier.json` and an entry module, `steier.js`. The program is ordinary JavaScript (ES modules, imports of other `.js` files in the project by a path starting with `./` or `../`). It declares what should exist. `steier apply` makes it so.
 
 ## The steier global
 
@@ -99,13 +99,14 @@ slicer.vm.File("env", { vm: web.hostname, path: "/etc/app.env", content: `DB=${c
 
 ## Errors
 
-Every error steier reports is `{ code, at, message, fix }`. `at` is the file and line of the program, where there is one, and `fix` is the next step: the command to run or the change to make. `plan --json` and `apply --json` list them as `diagnostics`, and a terminal prints the fix under the message. A fix below names the stage the command ran for as `<stage>`. A site that knows a better fix, such as the name nearest a misspelt one, or the ID to adopt that a provider gives, says it in place of the one here.
+Every error steier reports is `{ code, at, message, fix }`. `at` is the file and line of the program or of a provider's components, from the project, where there is one, and `fix` is the next step: the command to run or the change to make. `plan --json` and `apply --json` list them as `diagnostics`, and a terminal prints the fix under the message. A fix below names the stage the command ran for as `<stage>`. A site that knows a better fix, such as the name nearest a misspelt one, or the ID to adopt that a provider gives, says it in place of the one here.
 
 | Code | When | Fix |
 | --- | --- | --- |
 | `E_PROGRAM` | The program threw, wrote to a resource's outputs, called `steier.provider` indirectly, or called a component with other than a string ID and one object of arguments. | fix the line the error names |
+| `E_SYNTAX` | A file of the program, or of a provider's components, does not parse. | fix the syntax at the line the error names |
 | `E_NONDETERMINISTIC` | The program read the clock or `Math.random`. A fixed `new Date(...)` is fine. | take times and random values from a resource or a read, or write them out |
-| `E_IMPORT` | An import in a provider's components that is not a module of its folder, by a path starting with `./` or `../`, or is an `import()`. Or an import in the program of a module in a provider folder. | import a module of the same folder by a path starting with ./ or ../, and call a provider's components on an instance of it |
+| `E_IMPORT` | An import in the program of a file the project does not have, of a module in a provider folder, or by a path not starting with `./` or `../`. Or an import in a provider's components that is not a module of its folder, by a path starting with `./` or `../`, or is an `import()`. | import a .js file of the project, or in a provider's components of its folder, by a path starting with ./ or ../, and call a provider's components on an instance of it |
 | `E_UNKNOWN_PROVIDER` | `steier.provider` was reached in a way the loader could not see, or a row's provider is neither named nor recorded. | call steier.provider directly, with its source written out |
 | `E_PROVIDER_SOURCE` | A source that is not a literal, a conditional on `steier.stage` between sources or a top-level `const` bound to one, or that is none of the forms. Or a `steier.provider` call in a provider's components, which load none. | write the source in the call, such as steier.provider("./providers/slicer"), and pass a component the instances it uses |
 | `E_PROVIDER_LOAD` | A source names no provider steier can use: no folder with `schema.json` at the path, in the repository or in the archive, no `driver.js` for its types and reads, nothing offered at all, or a `components.js` export that is not a function, is the default, or has the name of a service of the provider's types. | point the source at a folder with schema.json, from the directory of the file that names it |

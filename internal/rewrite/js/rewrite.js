@@ -28,11 +28,13 @@ const isProviderCall = (n) =>
 
 const unparen = (n) => { while (n && n.type === "ParenthesizedExpression") n = n.expression; return n; };
 
-function sourceError(where, message) {
-  const e = new Error(`${where}: ${message}`);
-  e.name = "E_PROVIDER_SOURCE";
-  return e;
+// Broken is a rule a file breaks at a place in it. rewrite returns it as
+// the file's error, so Go gets its code and location as data.
+class Broken extends Error {
+  constructor(code, at, message) { super(message); this.code = code; this.at = at; }
 }
+
+const sourceError = (where, message) => new Broken("E_PROVIDER_SOURCE", where, message);
 
 // bindings counts how many times the file binds each name, in any scope.
 function bindings(ast) {
@@ -139,8 +141,29 @@ function sourceExpr(n, where, consts, bound, seen = new Set()) {
   throw sourceError(where, `steier.provider takes a source written out where it is called: a string such as "./providers/slicer", a conditional on steier.stage between strings, or a const at the top of the file bound to one of those`);
 }
 
+const lineBreaks = (s) => (s.match(/\r\n|[\n\r\u2028\u2029]/g) ?? []).length;
+
+// rewrite instruments one file, or returns { error: { code, at, message } }
+// for a rule it breaks: a syntax error, or a provider source steier cannot
+// read.
 export function rewrite(src, file) {
-  const ast = parse(src, { ecmaVersion: "latest", sourceType: "module", preserveParens: true, locations: true });
+  try {
+    return rewriteFile(src, file);
+  } catch (e) {
+    if (e instanceof Broken) return { error: { code: e.code, at: e.at, message: e.message } };
+    throw e;
+  }
+}
+
+function rewriteFile(src, file) {
+  let ast;
+  try {
+    ast = parse(src, { ecmaVersion: "latest", sourceType: "module", preserveParens: true, locations: true });
+  } catch (e) {
+    if (!(e instanceof SyntaxError) || !e.loc) throw e;
+    // acorn ends its message with (line:column), which at now holds.
+    throw new Broken("E_SYNTAX", `${file}:${e.loc.line}:${e.loc.column + 1}`, e.message.replace(/ \(\d+:\d+\)$/, ""));
+  }
   const opens = new Map(), closes = new Map(), over = new Map();
   const open = (o, t) => { if (!opens.has(o)) opens.set(o, []); opens.get(o).push(t); };
   const close = (o, t) => { if (!closes.has(o)) closes.set(o, []); closes.get(o).unshift(t); };
@@ -262,7 +285,10 @@ export function rewrite(src, file) {
     for (const t of closes.get(o) ?? []) out += t;
     for (const t of opens.get(o) ?? []) out += t;
     const w = over.get(o);
-    if (w) { out += w.t; i = w.e; }
+    // An overwrite keeps the line breaks of what it replaces, after its
+    // text, so every line of the file keeps its number: a stack names the
+    // line the author wrote.
+    if (w) { out += w.t + "\n".repeat(lineBreaks(src.slice(o, w.e))); i = w.e; }
   }
   out += src.slice(i);
   return { code: out, edits, providers, imports, exports, exportAll };

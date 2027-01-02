@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/JayJamieson/ajar/sandbox"
@@ -115,6 +114,15 @@ type Result struct {
 	// and ExportAll the modules it re-exports with export * from.
 	Exports   []string `json:"exports"`
 	ExportAll []string `json:"exportAll"`
+	// Error is a rule the file breaks, which Rewrite returns as its error.
+	Error *Broken `json:"error,omitempty"`
+}
+
+// Broken is a rule a file breaks at a place in it, file:line:column.
+type Broken struct {
+	Code    string `json:"code"`
+	At      string `json:"at"`
+	Message string `json:"message"`
 }
 
 // Import is a module a file names. Spec is empty for an import() whose
@@ -127,8 +135,9 @@ type Import struct {
 
 // Rewrite instruments one file. file is the project-relative name used in
 // locations. A steier.provider call becomes __d.provider(at, config), and
-// its source is listed in Providers. A source the loader cannot read is
-// E_PROVIDER_SOURCE.
+// its source is listed in Providers. A file that does not parse is
+// E_SYNTAX, and a source the loader cannot read E_PROVIDER_SOURCE, each at
+// its place in the file.
 func (r *Rewriter) Rewrite(ctx context.Context, src, file string) (Result, error) {
 	a, _ := json.Marshal(src)
 	b, _ := json.Marshal(file)
@@ -136,16 +145,18 @@ func (r *Rewriter) Rewrite(ctx context.Context, src, file string) (Result, error
 	if err != nil {
 		var se *sandbox.ScriptError
 		if errors.As(err, &se) {
-			if strings.HasPrefix(se.Name, "E_") {
-				return Result{}, provider.Errorf(se.Name, "%s", se.Message)
-			}
 			return Result{}, fmt.Errorf("rewrite %s: %s", file, se.Message)
 		}
 		return Result{}, fmt.Errorf("rewrite %s: %w", file, err)
 	}
 	var res Result
-	err = json.Unmarshal(out, &res)
-	return res, err
+	if err := json.Unmarshal(out, &res); err != nil {
+		return Result{}, err
+	}
+	if b := res.Error; b != nil {
+		return Result{}, provider.WithAt(provider.Errorf(b.Code, "%s: %s", b.At, b.Message), b.At)
+	}
+	return res, nil
 }
 
 // Close releases the sandbox.

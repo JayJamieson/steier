@@ -3,6 +3,7 @@
 package diag
 
 import (
+	"errors"
 	"flag"
 	"io/fs"
 	"os"
@@ -12,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/JayJamieson/steier/internal/provider"
 )
 
 var update = flag.Bool("update", false, "rewrite the Errors section of docs/reference.md")
@@ -94,7 +97,7 @@ func TestEveryCodeHasAnEntry(t *testing.T) {
 // section is the Errors section of the reference, made from the catalog.
 func section() string {
 	return "## Errors\n\n" +
-		"Every error steier reports is `{ code, at, message, fix }`. `at` is the file and line of the program, where there is one, and `fix` is the next step: the command to run or the change to make. `plan --json` and `apply --json` list them as `diagnostics`, and a terminal prints the fix under the message. A fix below names the stage the command ran for as `<stage>`. A site that knows a better fix, such as the name nearest a misspelt one, or the ID to adopt that a provider gives, says it in place of the one here.\n\n" +
+		"Every error steier reports is `{ code, at, message, fix }`. `at` is the file and line of the program or of a provider's components, from the project, where there is one, and `fix` is the next step: the command to run or the change to make. `plan --json` and `apply --json` list them as `diagnostics`, and a terminal prints the fix under the message. A fix below names the stage the command ran for as `<stage>`. A site that knows a better fix, such as the name nearest a misspelt one, or the ID to adopt that a provider gives, says it in place of the one here.\n\n" +
 		Table("") +
 		"\nThe Slicer provider's own codes, besides steier's `E_NOT_FOUND`, `E_OWNED` and `E_RESOURCE_GONE`:\n\n" +
 		Table("slicer")
@@ -129,5 +132,16 @@ func TestReferenceMatches(t *testing.T) {
 	}
 	if got := doc[start:end]; got != want {
 		t.Errorf("the Errors section of docs/reference.md is not the catalog's. Run go test ./internal/diag -update. It is:\n%s\nand the catalog makes:\n%s", got, want)
+	}
+}
+
+func TestFromErrorCarriesItsPlace(t *testing.T) {
+	err := provider.WithAt(provider.Errorf("E_IMPORT", "steier.js:4:1: there is no module network.js in the project"), "steier.js:4:1")
+	d := FromError(err, Context{})
+	if d.Code != "E_IMPORT" || d.At != "steier.js:4" || d.Message != "steier.js:4:1: there is no module network.js in the project" {
+		t.Errorf("FromError = %+v", d)
+	}
+	if d := FromError(errors.New("no steier.js"), Context{}); d.Code != Unknown || d.At != "" {
+		t.Errorf("FromError of a bare error = %+v", d)
 	}
 }
