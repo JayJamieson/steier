@@ -41,7 +41,8 @@ type Change struct {
 // state, where the pass stopped, and a preview of each answer to a decision
 // on a value known only after apply.
 type View struct {
-	Assume map[string]bool `json:"assume,omitempty"`
+	// Assume is what a preview assumes, in the order it was assumed.
+	Assume []engine.Assumption `json:"assume,omitempty"`
 	// Pins are the other stacks' outputs the plan used, with its previews.
 	// Only the top view of a plan has them.
 	Pins     Pins            `json:"pins,omitempty"`
@@ -67,9 +68,6 @@ func NewView(pl *engine.Plan, st *state.State) *View {
 	p := pl.Pass
 	markStale(p.Decls, rows)
 	v := &View{Assume: pl.Assume, Changes: []Change{}, Stop: p.Stop}
-	if len(v.Assume) == 0 {
-		v.Assume = nil
-	}
 	if p.Err != nil {
 		v.Error, _, _ = strings.Cut(p.Err.Error(), "\n")
 		return v

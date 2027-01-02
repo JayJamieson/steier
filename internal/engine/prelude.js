@@ -50,15 +50,96 @@
     return "?";
   }
   const fail = (code, message, at) => __fail(nativeStringify({ code, message, at: at ?? where() }));
-  const refsOf = (i) => (i.kind === "join" ? i.parts.filter((p) => p.kind).map((p) => p.ref ?? "known") : [i.ref ?? i.key]);
+  const refsOf = (i) => (i.kind === "join" ? i.parts.filter((p) => p.kind).map((p) => p.ref ?? "known") : i.kind === "question" ? i.refs : [i.ref ?? i.key]);
   function cutPlain(i, why, at) {
     if (i.secret || i.kind === "secret") fail("E_SECRET_OP", `${why} on a secret handle`, at);
     __cut(nativeStringify({ kind: "plain", why, at: at ?? where(), refs: refsOf(i) }));
   }
-  function askBool(key, negate, i, at) {
-    if (Object.hasOwn(ASSUME, key)) return ASSUME[key] !== negate;
-    __cut(nativeStringify({ kind: "boolean", key, at: at ?? where(), refs: refsOf(i) }));
+
+  // A question is what a decision asks of a value known only after apply,
+  // and the identity of the assumption a preview makes: { value, ask,
+  // operand }. value is the value's ref. ask is truthy, eq, lt, le, gt, ge
+  // or in. operand is the known value it is compared with, a sorted list
+  // for in, or { $pending: ref } for another value known only after apply.
+  // Every site that asks the same question shares its assumption, whatever
+  // its syntax: if (x), !x and x ? a : b all ask truthy of x.
+  const question = (value, ask, operand) => (operand === undefined ? { value, ask } : { value, ask, operand });
+  const questionKey = (q) => `${q.ask}:${q.value}${q.operand === undefined ? "" : ":" + nativeStringify(q.operand)}`;
+  const isRefOperand = (o) => isObj(o) && !Array.isArray(o) && Object.hasOwn(o, "$pending");
+  const ANSWERS = new Map(ASSUME.map((a) => [a.key, a.answer]));
+  // falsyOf is the one value a falsy value of i can be: "" for text, 0 for a
+  // number, false for a boolean, null for anything else, which only a read
+  // can be. An output is never null.
+  function falsyOf(i) {
+    if (i.kind === "join") return "";
+    const t = i.type?.type;
+    return t === "string" ? "" : t === "number" ? 0 : t === "boolean" ? false : null;
   }
+  // settled is what the assumptions so far say of the value ref: is, when
+  // they fix it, and not, the values they rule out.
+  function settled(ref, falsy) {
+    const out = { fixed: false, is: undefined, not: [] };
+    const fix = (v) => { out.fixed = true; out.is = v; };
+    for (const a of ASSUME) {
+      const q = a.question;
+      if (q.value !== ref || isRefOperand(q.operand)) continue;
+      switch (q.ask) {
+        case "truthy": if (a.answer) out.not.push(falsy); else fix(falsy); break;
+        case "eq": if (a.answer) fix(q.operand); else out.not.push(q.operand); break;
+        case "in":
+          if (!a.answer) out.not.push(...q.operand);
+          else if (q.operand.length === 1) fix(q.operand[0]);
+          break;
+      }
+    }
+    return out;
+  }
+  const COMPARE = { eq: (a, b) => a === b, lt: (a, b) => a < b, le: (a, b) => a <= b, gt: (a, b) => a > b, ge: (a, b) => a >= b };
+  // answered is the answer the assumptions so far give q, or undefined.
+  function answered(q, falsy) {
+    const key = questionKey(q);
+    if (ANSWERS.has(key)) return ANSWERS.get(key);
+    if (isRefOperand(q.operand)) return undefined;
+    const s = settled(q.value, falsy);
+    if (s.fixed) {
+      if (q.ask === "truthy") return !!s.is;
+      if (q.ask === "in") return q.operand.includes(s.is);
+      return COMPARE[q.ask](s.is, q.operand);
+    }
+    const ruledOut = (v) => s.not.some((n) => Object.is(n, v));
+    if (q.ask === "truthy" && ruledOut(falsy)) return true;
+    if (q.ask === "eq" && ruledOut(q.operand)) return false;
+    if (q.ask === "in" && q.operand.every(ruledOut)) return false;
+    return undefined;
+  }
+  // ask answers q from the assumptions, or ends the pass at a boolean cut
+  // that asks it.
+  function ask(q, negate, refs, falsy, at) {
+    const a = answered(q, falsy);
+    if (a !== undefined) return a !== negate;
+    __cut(nativeStringify({ kind: "boolean", key: questionKey(q), question: q, at: at ?? where(), refs }));
+  }
+  // asking is a decision's result as a value: a question, answered where
+  // the program branches on it, or used as data once an assumption answers
+  // it.
+  const asking = (q, negate, refs, falsy) => make({ kind: "question", q, negate, refs, falsy });
+  // asData is the boolean a question is as data, or a plain cut when no
+  // assumption answers it.
+  function asData(i, why) {
+    const a = answered(i.q, i.falsy);
+    return a === undefined ? cutPlain(i, why) : a !== i.negate;
+  }
+  // valueRef names the value i holds, for a question: a pending value by
+  // its ref, and text joined from parts by the parts.
+  function valueRef(i) {
+    if (i.kind !== "join") return i.ref;
+    if (i.parts.length === 1 && i.parts[0].kind === "pending") return i.parts[0].ref;
+    return nativeStringify({ $join: i.parts.map((p) => (p.text !== undefined ? p.text : { $pending: p.ref ?? "known" })) });
+  }
+  // never reports whether i can be falsy: an object, list or map output of
+  // a resource is always there.
+  const alwaysThere = (i) => i.kind === "pending" && !!i.root && ["object", "list", "map"].includes(i.type?.type);
+  const isPrimitive = (v) => v === null || ["string", "number", "boolean"].includes(typeof v);
 
   function make(info) {
     const target = info.kind === "known" && Array.isArray(info.value) ? [] : {};
@@ -136,6 +217,7 @@
   function partsOf(v) {
     const i = lab(v);
     if (!i) return [{ text: String(v) }];
+    if (i.kind === "question") return [{ text: String(asData(i, "a comparison on a value known after apply, in text")) }];
     if (i.kind === "join") return i.parts;
     return [i];
   }
@@ -164,7 +246,6 @@
     "**": (a, b) => a ** b, "===": (a, b) => a === b, "!==": (a, b) => a !== b, "==": (a, b) => a == b,
     "!=": (a, b) => a != b, "<": (a, b) => a < b, ">": (a, b) => a > b, "<=": (a, b) => a <= b, ">=": (a, b) => a >= b,
   };
-  const keyOf = (v) => { const i = lab(v); return i ? (i.ref ?? i.key ?? "join") : nativeStringify(v); };
   const isSecretish = (i) => i && (i.kind === "secret" || i.secret);
 
   const __d = {
@@ -173,12 +254,10 @@
       if (!i) return v;
       if (i.kind === "known") return !!i.value;
       if (isSecretish(i)) fail("E_SECRET_BRANCH", "a branch on a secret handle", at);
-      if (i.kind === "join") {
-        if (i.parts.some((p) => p.text)) return true;
-        return askBool(`truthy:${refsOf(i).join("+")}`, false, i, at);
-      }
-      if (i.kind === "question") return askBool(i.key, i.negate, i, at);
-      return askBool(`truthy:${i.ref}`, false, i, at);
+      if (i.kind === "join" && i.parts.some((p) => p.text)) return true;
+      if (i.kind === "question") return ask(i.q, i.negate, i.refs, i.falsy, at);
+      if (i.kind === "record" || alwaysThere(i)) return true;
+      return ask(question(valueRef(i), "truthy"), false, refsOf(i), falsyOf(i), at);
     },
     plain(v, at) {
       const i = lab(v);
@@ -196,7 +275,8 @@
       if (o === "!") {
         if (i.kind === "question") return make({ ...i, negate: !i.negate });
         if (i.kind === "join" && i.parts.some((p) => p.text)) return false;
-        return make({ kind: "question", key: `truthy:${refsOf(i).join("+")}`, negate: true, refs: refsOf(i) });
+        if (i.kind === "record" || alwaysThere(i)) return false;
+        return asking(question(valueRef(i), "truthy"), true, refsOf(i), falsyOf(i));
       }
       return cutPlain(i, `unary ${o}`, at);
     },
@@ -220,23 +300,51 @@
       if (o === "+" && (isText(a) || isText(b))) return join([a, b]);
       if (isSecretish(ia) || isSecretish(ib)) fail("E_SECRET_OP", `${o} on a secret handle`, at);
       const pend = ia && ia.kind !== "known" ? ia : ib;
-      const other = pend === ia ? b : a;
-      if (o === "===" || o === "!==" || o === "==" || o === "!=") {
-        if (other === null || other === undefined) {
-          const neverNull = pend.kind === "pending" || pend.kind === "join";
-          if (neverNull) return o === "===" || o === "==" ? false : true;
-        }
-        const negate = o === "!==" || o === "!=";
-        const refs = [...(ia && ia.kind !== "known" ? refsOf(ia) : []), ...(ib && ib.kind !== "known" ? refsOf(ib) : [])];
-        return make({ kind: "question", key: `eq:${keyOf(a)}:${keyOf(b)}`, negate, refs });
+      const other = unwrapDeep(pend === ia ? b : a);
+      const io = lab(other);
+      const equality = o === "===" || o === "!==" || o === "==" || o === "!=";
+      const negate = o === "!==" || o === "!=";
+      if (pend.kind === "question") {
+        // q === true is q, and q === false is !q.
+        if (equality && !io && typeof other === "boolean") return make({ ...pend, negate: pend.negate !== (other !== !negate) });
+        return cutPlain(pend, `${o} on a comparison`, at);
       }
-      if (o === "<" || o === ">" || o === "<=" || o === ">=") {
-        return make({ kind: "question", key: `${o}:${keyOf(a)}:${keyOf(b)}`, negate: false, refs: refsOf(pend) });
+      const refs = [...(ia && ia.kind !== "known" ? refsOf(ia) : []), ...(ib && ib.kind !== "known" ? refsOf(ib) : [])];
+      if (equality) {
+        // A value missing is null, never undefined, and only a read's can
+        // be missing: an output or joined text is always there.
+        if (other === null || other === undefined) {
+          if (pend.kind !== "pending" || pend.root || other === undefined) return negate;
+        }
+        if (io && io.kind !== "known") {
+          if (io.kind === "question") return cutPlain(io, `${o} on a comparison`, at);
+          // Two values known only after apply: the question is the same
+          // whichever side each is on.
+          const [x, y] = [valueRef(pend), valueRef(io)].sort();
+          return asking(question(x, "eq", { $pending: y }), negate, refs, falsyOf(pend));
+        }
+        if (!isPrimitive(other)) return negate;
+        return asking(question(valueRef(pend), "eq", other), negate, refs, falsyOf(pend));
+      }
+      const ORDER = { "<": "lt", "<=": "le", ">": "gt", ">=": "ge" };
+      const FLIP = { lt: "gt", le: "ge", gt: "lt", ge: "le" };
+      if (ORDER[o]) {
+        // x < 5 and 5 > x ask the same question.
+        let askOf = pend === ia ? ORDER[o] : FLIP[ORDER[o]];
+        if (io && io.kind !== "known") {
+          if (io.kind === "question") return cutPlain(io, `${o} on a comparison`, at);
+          let [x, y] = [valueRef(pend), valueRef(io)];
+          if (y < x) { [x, y] = [y, x]; askOf = FLIP[askOf]; }
+          return asking(question(x, askOf, { $pending: y }), false, refs, falsyOf(pend));
+        }
+        if (!isPrimitive(other)) return cutPlain(pend, `${o} with an object`, at);
+        return asking(question(valueRef(pend), askOf, other), false, refs, falsyOf(pend));
       }
       return cutPlain(pend, `arithmetic (${o})`, at);
     },
-    and(a, bf, at) { return __d.test(a, at) ? bf() : a; },
-    or(a, bf, at) { return __d.test(a, at) ? a : bf(); },
+    // A comparison that decides && or || is the boolean it answers.
+    and(a, bf, at) { const t = __d.test(a, at); return t ? bf() : lab(a)?.kind === "question" ? t : a; },
+    or(a, bf, at) { const t = __d.test(a, at); return !t ? bf() : lab(a)?.kind === "question" ? t : a; },
     nullish(a, bf, at) {
       const i = lab(a);
       if (!i) return a ?? bf();
@@ -255,7 +363,7 @@
       const w = (x) => {
         const i = lab(x);
         if (i && i.kind === "known") return w(i.value);
-        if (i && i.kind === "question") return cutPlain(i, "JSON.stringify of a comparison");
+        if (i && i.kind === "question") { out.push(nativeStringify(asData(i, "JSON.stringify of a comparison"))); return; }
         if (i) { out.push(x); return; }
         if (Array.isArray(x)) { out.push("["); x.forEach((e, n) => { if (n) out.push(","); w(e === undefined ? null : e); }); out.push("]"); return; }
         if (isObj(x)) {
@@ -290,7 +398,7 @@
         case "pending": if (i.root) deps.add(i.root); return { $pending: i.ref };
         case "secret": return { $secret: i.ref };
         case "known": for (const f of i.from) deps.add(f); return ser(i.value, deps);
-        case "question": return cutPlain(i, "a comparison on a value known after apply, passed as data");
+        case "question": return asData(i, "a comparison on a value known after apply, passed as data");
         case "join":
           return { $join: i.parts.map((p) => {
             if (p.text !== undefined) { for (const f of p.from ?? []) deps.add(f); return p.text; }
@@ -540,7 +648,7 @@
               // which resolves them. Only a pending value defers the read.
               const sconfig = ser(inst.config, new Set());
               const sargs = ser(args ?? {}, new Set());
-              if (nativeStringify([sconfig, sargs]).includes('"$pending"')) return make({ kind: "pending", ref: `read:${full}`, type: { type: "object" } });
+              if (nativeStringify([sconfig, sargs]).includes('"$pending"')) return make({ kind: "pending", ref: `read:${full}(${nativeStringify(sargs)})`, type: { type: "object" } });
               const rk = nativeStringify([full, sconfig, sargs]);
               if (Object.hasOwn(READS, rk)) {
                 const r = READS[rk];

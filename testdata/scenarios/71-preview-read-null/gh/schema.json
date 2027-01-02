@@ -1,0 +1,8 @@
+{
+  "name": "gh",
+  "types": {
+    "repo.Repo": { "props": { "name": { "type": "string" } }, "outputs": { "id": { "type": "string" } } },
+    "app.Install": { "props": { "installation": { "type": "string" } }, "outputs": {} }
+  },
+  "reads": { "app.getInstallation": { "args": { "repo": { "type": "string" } } } }
+}

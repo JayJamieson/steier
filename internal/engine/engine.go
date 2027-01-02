@@ -23,6 +23,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing/fstest"
@@ -164,17 +165,46 @@ const (
 
 // Stop is where and why a pass ended early.
 type Stop struct {
-	Kind    StopKind   `json:"kind"`
-	Code    string     `json:"code,omitempty"`
-	Key     string     `json:"key,omitempty"`
-	Why     string     `json:"why,omitempty"`
-	Message string     `json:"message,omitempty"`
-	At      string     `json:"at"`
-	Refs    []string   `json:"refs,omitempty"`
-	Read    *ReadReq   `json:"read,omitempty"`
-	Import  *ImportReq `json:"import,omitempty"`
-	Stack   *StackReq  `json:"stack,omitempty"`
-	Path    string     `json:"path,omitempty"`
+	Kind StopKind `json:"kind"`
+	Code string   `json:"code,omitempty"`
+	// Key is a boolean cut's question as text, which its assumption is
+	// keyed by. Question is the question itself.
+	Key      string     `json:"key,omitempty"`
+	Question *Question  `json:"question,omitempty"`
+	Why      string     `json:"why,omitempty"`
+	Message  string     `json:"message,omitempty"`
+	At       string     `json:"at"`
+	Refs     []string   `json:"refs,omitempty"`
+	Read     *ReadReq   `json:"read,omitempty"`
+	Import   *ImportReq `json:"import,omitempty"`
+	Stack    *StackReq  `json:"stack,omitempty"`
+	Path     string     `json:"path,omitempty"`
+}
+
+// Question is what a boolean cut asks of a value known only after apply,
+// and the identity of the assumption a preview makes. Every decision that
+// asks the same question of the same value shares one assumption, whatever
+// its syntax: if (x), !x and x ? a : b all ask truthy of x. What an
+// assumption settles, such as x === "prod" settling x !== "", is answered
+// without another one.
+type Question struct {
+	// Value is the ref of the value asked about, such as
+	// "fake.s3.Bucket:assets.region".
+	Value string `json:"value"`
+	// Ask is truthy, eq, lt, le, gt, ge or in.
+	Ask string `json:"ask"`
+	// Operand is the known value Value is compared with, a list of them
+	// for in, or {"$pending": ref} for another value known only after
+	// apply. truthy has none.
+	Operand json.RawMessage `json:"operand,omitempty"`
+}
+
+// Assumption is one answer a preview assumes. Key is the question as the
+// prelude writes it.
+type Assumption struct {
+	Key      string   `json:"key"`
+	Question Question `json:"question"`
+	Answer   bool     `json:"answer"`
 }
 
 // StackReq is a steier.outputs call: the other project's directory from
@@ -710,13 +740,13 @@ func fail(code, at, message string) string {
 	return string(b)
 }
 
-func (e *Engine) runPass(ctx context.Context, proj *Project, assume map[string]bool, state json.RawMessage, lk *Lookups) Pass {
+func (e *Engine) runPass(ctx context.Context, proj *Project, assume []Assumption, state json.RawMessage, lk *Lookups) Pass {
 	var p Pass
 	if state == nil {
 		state = json.RawMessage("{}")
 	}
 	if assume == nil {
-		assume = map[string]bool{}
+		assume = []Assumption{}
 	}
 	aj, _ := json.Marshal(assume)
 	rj, _ := json.Marshal(lk.Reads)
@@ -799,7 +829,7 @@ func (e *Engine) runPass(ctx context.Context, proj *Project, assume map[string]b
 
 // Pass runs the program, serving the reads, assets, imports and other
 // stacks' outputs it asks for until it gets past them. Each is served off the sandbox, between passes.
-func (e *Engine) Pass(ctx context.Context, proj *Project, assume map[string]bool, state json.RawMessage, lk *Lookups) Pass {
+func (e *Engine) Pass(ctx context.Context, proj *Project, assume []Assumption, state json.RawMessage, lk *Lookups) Pass {
 	for {
 		p := e.runPass(ctx, proj, assume, state, lk)
 		switch {
@@ -875,30 +905,48 @@ func (e *Engine) importThing(ctx context.Context, proj *Project, r ImportReq) Im
 	return ImportResult{Physical: res.Physical, Props: res.Props, Outputs: res.Outputs}
 }
 
+// MaxPreviews is how many combinations of assumptions a plan previews.
+// A decision that would make more is a plain cut.
+const MaxPreviews = 4
+
 // Plan is a pass and, when it ended at a boolean cut, a preview of each
-// answer. Previews nest up to two decisions deep.
+// answer: the rest of the program run with that answer assumed. Assume
+// holds the answers, in the order they were assumed.
 type Plan struct {
-	Assume   map[string]bool
+	Assume   []Assumption
 	Pass     Pass
 	Previews []*Plan
 }
 
-// Plan runs the program against state and previews its decisions.
-func (e *Engine) Plan(ctx context.Context, proj *Project, state json.RawMessage, lk *Lookups, assume map[string]bool) *Plan {
-	if assume == nil {
-		assume = map[string]bool{}
-	}
-	pl := &Plan{Assume: assume, Pass: e.Pass(ctx, proj, assume, state, lk)}
-	st := pl.Pass.Stop
-	if st != nil && st.Kind == StopBoolean && len(assume) < 2 {
+// Plan runs the program against state and previews its decisions, up to
+// MaxPreviews combinations of assumptions. A decision inside a preview
+// adds a combination, as one preview becomes two. Decisions are previewed
+// in the order the passes reach them, the earlier assumptions first, so
+// a decision that would make a fifth combination ends its preview at a
+// plain cut.
+func (e *Engine) Plan(ctx context.Context, proj *Project, state json.RawMessage, lk *Lookups) *Plan {
+	root := &Plan{Pass: e.Pass(ctx, proj, nil, state, lk)}
+	combinations := 1
+	queue := []*Plan{root}
+	for len(queue) > 0 {
+		pl := queue[0]
+		queue = queue[1:]
+		st := pl.Pass.Stop
+		if st == nil || st.Kind != StopBoolean || st.Question == nil {
+			continue
+		}
+		if combinations+1 > MaxPreviews {
+			st.Kind = StopPlain
+			st.Why = fmt.Sprintf("a decision past %d combinations of assumptions (%s)", MaxPreviews, st.Key)
+			continue
+		}
+		combinations++
 		for _, ans := range []bool{true, false} {
-			next := map[string]bool{}
-			for k, v := range assume {
-				next[k] = v
-			}
-			next[st.Key] = ans
-			pl.Previews = append(pl.Previews, e.Plan(ctx, proj, state, lk, next))
+			next := append(slices.Clone(pl.Assume), Assumption{Key: st.Key, Question: *st.Question, Answer: ans})
+			pv := &Plan{Assume: next, Pass: e.Pass(ctx, proj, next, state, lk)}
+			pl.Previews = append(pl.Previews, pv)
+			queue = append(queue, pv)
 		}
 	}
-	return pl
+	return root
 }

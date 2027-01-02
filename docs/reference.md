@@ -63,11 +63,15 @@ An output is **known** when the state has it and the resource is unchanged, and 
 
 Anything else on a pending value ends the current pass at that line, a **cut**:
 
-- A decision (`if`, `? :`, `&&`, `||`, `===`, `<`, and so on) is a **boolean cut**. `plan` previews both answers.
+- A decision (`if`, `? :`, `&&`, `||`, `===`, `<`, and so on) is a **boolean cut**. `plan` previews each answer.
 - Any other use (`.slice()`, arithmetic, a loop, a spread, `Array.includes`) is a **plain cut**. `plan` shows what comes before it. The rest is planned once apply has produced the value.
-- `x === null` and `typeof x` on an output are answered from its schema type without a cut.
+- `x === null` and `typeof x` on an output are answered from its schema type without a cut. An output is never null, and one that is an object, a list or a map is always truthy. A read whose arguments are pending may find nothing, which is `null`, never `undefined`.
 
 A `try`/`catch` cannot swallow a cut.
+
+A boolean cut's **previews** are the rest of the program run with each answer assumed, at most four combinations. One question about one value is one assumption: `if (x)`, a later `!x` and `x ? "a" : "b"` all ask whether x is truthy, so they make two previews, not more. What an answer settles needs no assumption of its own: text that is not truthy is `""`, so `x === "prod"` is false in that preview, and a read that found nothing is `null`. Two different values, or two different questions of one value (is the text empty, is it `"prod"`), are one assumption each. A decision that would make a fifth combination is a plain cut. The plan shows each preview's assumptions, in the order they were made, as `truthy:<value>`, `eq:<value>:<operand>` and so on.
+
+At apply, once the values land, the program runs again. When what it does past the cut fits a preview the plan showed, apply goes on. Otherwise it ends `incomplete` with the next plan. Branch on what is known at plan, such as `steier.stage` or a read, rather than on a created value, for fewer cuts.
 
 ## Reads
 
