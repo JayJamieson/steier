@@ -53,7 +53,7 @@ A source is a folder of the project, or a remote one that `steier lock` pinned (
  web.ip.startsWith("10.")                    → a question, as web.ip === "x" is: cut where it decides or is used
  { ...web.disks }                            → __d.copy: a pending list copied is a pending object, the same ref
  slicer.groups.getGroup({ name })            → READ CUT → Go runs the read off the owner goroutine, caches it, reruns
- steier.asset("files/index.html")            → ASSET CUT → Go hashes the file off the owner goroutine, caches it, reruns
+ steier.asset("files/index.html")            → ASSET CUT → Go hashes the file or folder off the owner goroutine, caches it, reruns
  VM("db", {...}, { adopt: "vm-3" }), no row   → IMPORT CUT → Go runs driver.import off the owner goroutine, caches it,
                                                 reruns; the declaration is planned against what is live as if it were the row
  steier.outputs("../core", { stage })        → STACK CUT → Go reads core's state through its store off the owner goroutine,

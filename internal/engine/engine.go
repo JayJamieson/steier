@@ -722,27 +722,19 @@ func digest(reg *provider.Registry) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// assetHash is the hash of the file or folder rel names in the project
+// dir, as provider.AssetHash makes it.
 func assetHash(dir, rel string) (string, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return "", err
 	}
 	defer root.Close()
-	st, err := root.Stat(rel)
-	if pe, ok := errors.AsType[*fs.PathError](err); ok {
-		return "", fmt.Errorf("asset %s: %v", rel, pe.Err)
-	} else if err != nil {
-		return "", err
-	}
-	if st.IsDir() {
-		return "", fmt.Errorf("asset %s is a directory", rel)
-	}
-	b, err := root.ReadFile(rel)
+	sum, err := provider.AssetHash(root, rel)
 	if err != nil {
-		return "", err
+		return "", provider.WithCode(provider.Code(err), fmt.Errorf("asset %w", err))
 	}
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:]), nil
+	return sum, nil
 }
 
 // fail is a rule broken at at, as __fail reports one.
@@ -857,7 +849,11 @@ func (e *Engine) Pass(ctx context.Context, proj *Project, assume []Assumption, s
 			var res AssetResult
 			hash, err := assetHash(proj.Dir, p.Stop.Path)
 			if err != nil {
-				res.Error = &Failure{"E_ASSET_MISSING", err.Error()}
+				code := provider.Code(err)
+				if code == "" {
+					code = "E_ASSET_MISSING"
+				}
+				res.Error = &Failure{code, err.Error()}
 			}
 			res.Hash = hash
 			lk.Assets[p.Stop.Path] = res

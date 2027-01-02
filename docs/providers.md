@@ -210,11 +210,18 @@ Every status comes back in `status`, so check it: a 404 or a 500 does not throw.
 ```js
 import * as fs from "steier:fs"
 
-await fs.sha256("out/page.html")  // the file's SHA-256, in hex
+await fs.sha256("out/page.html")  // the file's SHA-256, in hex, or a folder's hash as steier.asset makes it
+await fs.list("site")             // a folder's files, at any depth: [{ path: "css/a.css", size: 3 }, ...]
 await fs.stat("out/page.html")    // { exists, size, isDir }, or { exists: false }
 ```
 
-Paths are relative to the project directory and must stay inside it. Other failures throw a `HostError` with code `E_FS`. Drivers write files only through `request`'s `response: { file }`.
+Paths are relative to the project directory and must stay inside it. `sha256` and `list` also keep to it through a symlink. Other failures throw a `HostError` with code `E_FS`. Drivers write files only through `request`'s `response: { file }`.
+
+### Assets
+
+A prop that takes `steier.asset(path)` gets `{ path, hash }`, with `path` as the program wrote it, from the project directory. `hash` changes whenever the content does, so a changed asset is an update and the driver need not compare files itself.
+
+An asset may be a file or a folder, and `fs.stat(path).isDir` tells which. Send a file with `body: { file: path }`. A folder is its files: `fs.list(path)` names each one, by its path from the folder, in the byte order of the paths, and ``body: { file: `${path}/${f.path}` }`` sends one. A folder's hash is the SHA-256 of one line per file, in that order: the path, a NUL byte, the file's SHA-256 in hex and a newline. So an empty folder inside adds nothing, and `fs.sha256(path)` gives the same hash. A symlink in the folder counts as the file it points to. steier refuses one that leads out of the project, to a folder or to nothing, and a program meets that as `E_ASSET` at plan.
 
 ## Checking a provider
 

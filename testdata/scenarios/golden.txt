@@ -548,3 +548,7 @@
    expect: PLAIN CUT at line 4: a copy of the pending tags list with a member of its own has keys known only after apply. 
       create  fake.s3.Bucket:assets props={}  (steier.js:3)
       PLAIN CUT at steier.js:4: its keys or a spread of it (on fake.s3.Bucket:assets.tags)
+== 99-asset-folder
+   expect: complete. steier.asset of the folder fn is { path, hash }, the hash over its two files' paths and hashes, plain data for env and code. 
+      create  fake.lambda.Function:api props={"code":"4922eb31a2a24d7bf9fb067d969e17373270efed9b98f01601a9ff1342e4221d","env":{"code":{"path":"./fn","hash":"4922eb31a2a24d7bf9fb067d969e17373270efed9b98f01601a9ff1342e4221d"}}}  (steier.js:4)
+      complete, outputs={"outputs":{},"deps":[]}

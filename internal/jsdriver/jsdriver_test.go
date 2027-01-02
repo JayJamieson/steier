@@ -50,6 +50,7 @@ export async function read({ config, args }) {
     return r.body;
   }
   if (args.what === "escape") return await fs.sha256("../outside");
+  if (args.what === "folder") return { hash: await fs.sha256("site"), files: await fs.list("./site"), file: await fs.list("in.txt").catch((e) => e.code) };
   if (args.what === "down") return await request({ url: "http://127.0.0.1:1/" });
   return (await request({ url: config.url + "/text", headers: auth(config), body: { $join: ["k=", config.token] } })).body;
 }
@@ -163,6 +164,21 @@ func TestFolderProviderOverHTTP(t *testing.T) {
 	}
 	if _, err := read("escape"); err == nil || !strings.Contains(err.Error(), "not a path inside the project") {
 		t.Errorf("a path outside the project = %v", err)
+	}
+	// A folder asset: fs.sha256 gives the hash steier.asset does, and
+	// fs.list the files it covers.
+	_ = os.MkdirAll(filepath.Join(project, "site", "css"), 0o755)
+	_ = os.WriteFile(filepath.Join(project, "site", "index.html"), []byte("<p>hi</p>"), 0o644)
+	_ = os.WriteFile(filepath.Join(project, "site", "css", "a.css"), []byte("p{}"), 0o644)
+	root, _ := os.OpenRoot(project)
+	hash, err := provider.AssetHash(root, "site")
+	root.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantFolder := `{"hash":"` + hash + `","files":[{"path":"css/a.css","size":3},{"path":"index.html","size":9}],"file":"E_FS"}`
+	if v, err := read("folder"); err != nil || v != wantFolder {
+		t.Errorf("folder = %s, %v\nwant     %s", v, err, wantFolder)
 	}
 	if _, err := read("down"); err == nil || !strings.Contains(err.Error(), "connection refused") {
 		t.Errorf("a network error should reject: %v", err)

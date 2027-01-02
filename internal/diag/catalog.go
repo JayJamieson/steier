@@ -52,8 +52,10 @@ var catalog = []Entry{
 		Fix: "write the option in the form the reference shows"},
 	{Code: "E_OUTPUTS", When: "The default export of `steier.js` is not an object of outputs, such as a list, or one of its members has the name of a named export.",
 		Fix: "export each output by name, such as export const url = ..., or export default an object of them"},
-	{Code: "E_ASSET_MISSING", When: "`steier.asset` names a file that does not exist in the project.",
+	{Code: "E_ASSET_MISSING", When: "`steier.asset` names a file or folder that does not exist in the project.",
 		Fix: "fix the path, from the project's directory"},
+	{Code: "E_ASSET", When: "`steier.asset` names something steier does not hash: a folder holding a symlink out of the project, to a folder or to nothing, or a file that is neither regular nor a folder.",
+		Fix: "copy what the symlink points to into the folder, or leave it out"},
 
 	// Resource options.
 	{Code: "E_RENAME", When: "A `renamedFrom` cannot move its row: both keys have one, the old key is still declared, or two resources name it.",
