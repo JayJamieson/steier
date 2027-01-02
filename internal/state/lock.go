@@ -27,11 +27,11 @@ type Lock struct {
 	f     *os.File // the local lock
 
 	// A shared store's lease, held by st.
-	st    *State
-	stop  chan struct{}
-	done  chan struct{}
-	once  sync.Once
-	err   error
+	st   *State
+	stop chan struct{}
+	done chan struct{}
+	once sync.Once
+	err  error
 
 	// Replaced is the expired lease of an earlier run that this one took
 	// over, or nil. That run may have made a change it never recorded.
