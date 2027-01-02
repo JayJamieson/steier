@@ -841,3 +841,49 @@ func TestPauseEndsEarly(t *testing.T) {
 		t.Errorf("a pause after steier abort = %v after %v", err, time.Since(start))
 	}
 }
+
+// TestFingerprintCoversComponents shows that a saved plan goes stale when
+// a provider's components.js, or a module it imports, changes.
+func TestFingerprintCoversComponents(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	files := map[string]string{
+		"fake/schema.json":    `{"name":"fake"}`,
+		"fake/components.js":  `import { value } from "./lib/value.js"; export function Site(id, args, self) { self.dns.Record("r", { name: id, value }) }`,
+		"fake/lib/value.js":   `export const value = "1"`,
+		"fake/lib/unused.txt": "notes",
+	}
+	write := func(name, body string) {
+		p := filepath.Join(f.dir, filepath.FromSlash(name))
+		_ = os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, body := range files {
+		write(name, body)
+	}
+	f.write(`steier.provider("./fake").Site("a", {})` + "\n")
+	proj := f.project()
+	saved := NewSaved(f.runner.Plan(ctx, proj), proj, f.runner.State)
+	if !saved.Complete || saved.Branches[0]["fake.dns.Record:a/r"] != engine.Create {
+		t.Fatalf("saved = %+v", saved)
+	}
+	for name, body := range map[string]string{
+		"fake/components.js":  files["fake/components.js"] + "\n// edited\n",
+		"fake/lib/value.js":   `export const value = "2"`,
+		"fake/lib/unused.txt": "more notes",
+	} {
+		write(name, body)
+		if fp := Fingerprint(f.project(), f.runner.State, nil); fp == saved.Fingerprint {
+			t.Errorf("an edit of %s left the fingerprint as it was", name)
+		}
+		if res := f.apply(saved); res.Code != "E_PLAN_STALE" {
+			t.Errorf("after an edit of %s, apply of the saved plan = %+v", name, res)
+		}
+		write(name, files[name])
+	}
+	if res := f.apply(saved); res.Status != Converged {
+		t.Errorf("apply of the saved plan with the files restored = %+v", res)
+	}
+}
