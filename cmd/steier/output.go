@@ -75,12 +75,23 @@ func writeChange(w io.Writer, ch apply.Change, indent string) {
 	case engine.Create, engine.Update, engine.Replace:
 		fmt.Fprintf(w, "%s        %s\n", indent, compact(ch.Props))
 	case engine.Mark:
-		fmt.Fprintf(w, "%s        protect %v, retain %v\n", indent, ch.Options.Protect, ch.Options.Retain)
+		fmt.Fprintf(w, "%s        %s\n", indent, optionsText(ch.Options))
 	case engine.Forget:
 		fmt.Fprintf(w, "%s        retained: forgotten, and left live as %s\n", indent, ch.Physical)
 	case engine.Move:
 		fmt.Fprintf(w, "%s        moves to %s\n", indent, ch.To)
 	}
+}
+
+// optionsText is what a mark records: the options a row keeps.
+func optionsText(o engine.Options) string {
+	s := fmt.Sprintf("protect %v, retain %v", o.Protect, o.Retain)
+	for _, op := range []string{"create", "update", "delete"} {
+		if d := o.Timeouts.For(op); d != "" {
+			s += fmt.Sprintf(", %s timeout %s", op, d)
+		}
+	}
+	return s
 }
 
 func writeEvent(w io.Writer, e apply.Event) {

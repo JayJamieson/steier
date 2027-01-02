@@ -149,7 +149,7 @@
 == 26-option-unknown
    expect: E_OPTION at line 4. timeout is no option, and the message lists the ones there are. 
       create  fake.s3.Bucket:assets props={}  (steier.js:3)
-      E_OPTION at steier.js:4: fake.dns.Record has no option timeout. The options are dependsOn, protect, retain, renamedFrom
+      E_OPTION at steier.js:4: fake.dns.Record has no option timeout. The options are dependsOn, protect, retain, renamedFrom, timeouts
 == 27-option-dependson-key
    expect: one record in dependsOn is a dep, without a list. Then E_OPTION at line 5, as a key is not a record. 
       create  fake.s3.Bucket:assets props={}  (steier.js:3)
@@ -193,3 +193,16 @@
 == 36-renamed-from-form
    expect: E_OPTION at line 3, as renamedFrom names a key of another type. 
       E_OPTION at steier.js:3: renamedFrom of fake.s3.Bucket:assets is the key it had before, a literal string such as "fake.s3.Bucket:old"
+== 37-timeouts
+   expect: the row keeps timeouts, so a change of them alone is a mark: assets takes them on, logs keeps its own and is same. A new bucket is a create. 
+      mark    fake.s3.Bucket:assets options={"timeouts":{"create":"30m","delete":"1h30m"}} props={}  (steier.js:3)
+      same    fake.s3.Bucket:logs options={"timeouts":{"delete":"10m"}} props={}  (steier.js:4)
+      create  fake.s3.Bucket:media options={"timeouts":{"update":"90s"}} props={}  (steier.js:5)
+      complete, outputs={"outputs":{},"deps":[]}
+== 38-timeouts-form
+   expect: E_OPTION at line 3: timeouts name create, update and delete, not read. 
+      E_OPTION at steier.js:3: timeouts of fake.s3.Bucket:assets are { create, update, delete }, each a duration such as "30m" or "1h30m"
+== 39-timeouts-duration
+   expect: E_OPTION at line 4: "2 days" is not a duration. Go parses it, at the declaration's line. 
+      create  fake.s3.Bucket:assets options={"timeouts":{"create":"30m"}} props={}  (steier.js:3)
+      E_OPTION at steier.js:4: timeouts of fake.s3.Bucket:logs: create: "2 days" is not a duration: write whole numbers with units h, m, s or ms, such as "30m" or "1h30m"
