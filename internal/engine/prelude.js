@@ -586,14 +586,14 @@
     });
   }
 
-  __d.provider = (file, path, config) => {
-    const name = PROVIDER_NAMES[`${file}\0${path}`];
-    if (name === undefined) fail("E_UNKNOWN_PROVIDER", `no provider folder was loaded for ${path}`);
+  __d.provider = (at, config) => {
+    const name = PROVIDER_NAMES[at];
+    if (name === undefined) fail("E_UNKNOWN_PROVIDER", `no provider was loaded for the call at ${at}`);
     return provider(name, config);
   };
 
   globalThis.steier = Object.freeze({
-    provider() { fail("E_PROGRAM", "call steier.provider directly, with a string literal path such as \"./providers/slicer\""); },
+    provider() { fail("E_PROGRAM", "call steier.provider directly, with its source written out, such as \"./providers/slicer\""); },
     stage: JSON.parse(__STAGE),
     secret: (name) => make({ kind: "secret", ref: `secret:${name}` }),
     asset,

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/JayJamieson/steier/internal/leakcheck"
+	"github.com/JayJamieson/steier/internal/provider"
 )
 
 func TestRewrite(t *testing.T) {
@@ -46,17 +47,58 @@ func TestProviderCalls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `const s = __d.provider("lib/a.js", "./providers/slicer", { group: __d.op("+", "vm", x, "lib/a.js:1:58") })`
-	if res.Code != want || len(res.Providers) != 1 || res.Providers[0] != (ProviderRef{"./providers/slicer", "lib/a.js:1:11"}) {
+	want := `const s = __d.provider("lib/a.js:1:11", { group: __d.op("+", "vm", x, "lib/a.js:1:58") })`
+	if res.Code != want || len(res.Providers) != 1 || res.Providers[0].At != "lib/a.js:1:11" || res.Providers[0].Source.In("dev") != "./providers/slicer" {
 		t.Errorf("Rewrite = %s %+v", res.Code, res.Providers)
 	}
+
+	// A conditional on the stage and a top-level const are read without
+	// running the program.
+	src := `const remote = "github.com/acme/infra/notes@v1"
+export const local = steier.stage !== "prod" && steier.stage !== "staging" ? "./notes" : (remote)
+const a = steier.provider(steier.stage === "prod" ? remote : "./notes")
+const b = steier.provider(local, {})
+`
+	res, err = r.Rewrite(ctx, src, "steier.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Providers) != 2 || !strings.Contains(res.Code, `const a = __d.provider("steier.js:3:11")`) || !strings.Contains(res.Code, `__d.provider("steier.js:4:11", {})`) {
+		t.Fatalf("Rewrite = %s %+v", res.Code, res.Providers)
+	}
+	for _, c := range []struct {
+		ref          int
+		stage, wants string
+	}{{0, "prod", "github.com/acme/infra/notes@v1"}, {0, "dev", "./notes"}, {1, "prod", "github.com/acme/infra/notes@v1"}, {1, "staging", "github.com/acme/infra/notes@v1"}, {1, "dev", "./notes"}} {
+		if got := res.Providers[c.ref].Source.In(c.stage); got != c.wants {
+			t.Errorf("call %d in %s names %q, want %q", c.ref, c.stage, got, c.wants)
+		}
+	}
+	if v := res.Providers[1].Source.Values(); len(v) != 2 || v[0] != "./notes" {
+		t.Errorf("Values = %v", v)
+	}
+
 	for src, msg := range map[string]string{
-		`steier.provider(name)`:           "string literal path",
-		`steier.provider("slicer")`:       "must start with ./ or ../",
-		`steier.provider("./a", {}, "x")`: "a path and a config",
+		`steier.provider(name)`:                                                       "not a const at the top of this file",
+		`steier.provider()`:                                                           "written out where it is called",
+		`steier.provider("./a", {}, "x")`:                                             "a source and a config",
+		`steier.provider("./" + x)`:                                                   "written out where it is called",
+		`steier.provider(x ? "./a" : "./b")`:                                          "may test only steier.stage",
+		`steier.provider(steier.stage === y ? "./a" : "./b")`:                         "may test only steier.stage",
+		`steier.provider(steier.stage === "p" ? "./a" : f())`:                         "written out where it is called",
+		"steier.provider(`./${x}`)":                                                   "written out where it is called",
+		`steier.provider(s); let s = "./a"`:                                           "not a const at the top",
+		`steier.provider(s); const s = "./a"; function f(s) {}`:                       "bound more than once",
+		`steier.provider(s); const s = steier.stage === "p" ? t : "./a"; const t = s`: "bound to itself",
+		`steier.provider(s); const s = t; let t = "./a"`:                              "t is not a const",
+		`steier.provider(s); import { s } from "./x.js"`:                              "not a const at the top",
+		`steier.provider(s); function f() { const s = "./a" }`:                        "not a const at the top",
+		`steier.provider(s); const s = "./a"; try {} catch (s) {}`:                    "bound more than once",
+		`steier.provider(s); const s = "./a"; function f({ q: [s2, ...s] }) {}`:       "bound more than once",
 	} {
-		if _, err := r.Rewrite(ctx, src, "steier.js"); err == nil || !strings.Contains(err.Error(), msg) || !strings.Contains(err.Error(), "steier.js:1:1") {
-			t.Errorf("%s: err = %v, want %q", src, err, msg)
+		_, err := r.Rewrite(ctx, src, "steier.js")
+		if provider.Code(err) != "E_PROVIDER_SOURCE" || !strings.Contains(err.Error(), msg) || !strings.Contains(err.Error(), "steier.js:1:1") {
+			t.Errorf("%s: err = %v, want E_PROVIDER_SOURCE %q", src, err, msg)
 		}
 	}
 }
