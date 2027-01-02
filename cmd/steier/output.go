@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/JayJamieson/steier/internal/apply"
+	"github.com/JayJamieson/steier/internal/diag"
 	"github.com/JayJamieson/steier/internal/engine"
 )
 
@@ -35,6 +36,7 @@ func writeView(w io.Writer, v *apply.View, indent string) {
 	}
 	if v.Error != "" {
 		fmt.Fprintf(w, "%serror: %s\n", indent, v.Error)
+		fmt.Fprintf(w, "%s  fix: %s\n", indent, diag.FixFor("E_PROGRAM", diag.Context{}))
 		return
 	}
 	if st := v.Stop; st != nil && st.Kind == engine.StopError {
@@ -42,6 +44,9 @@ func writeView(w io.Writer, v *apply.View, indent string) {
 			fmt.Fprintf(w, "%s%s at %s: %s\n", indent, st.Code, st.At, st.Message)
 		} else {
 			fmt.Fprintf(w, "%s%s: %s\n", indent, st.Code, st.Message)
+		}
+		if st.Fix != "" {
+			fmt.Fprintf(w, "%s  fix: %s\n", indent, st.Fix)
 		}
 		return
 	}
