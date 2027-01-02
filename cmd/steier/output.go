@@ -14,7 +14,7 @@ import (
 
 var sigil = map[engine.Action]string{
 	engine.Create: "+", engine.Update: "~", engine.Replace: "-/+", engine.Delete: "-", engine.Same: "=",
-	engine.Mark: "*", engine.Forget: "/",
+	engine.Mark: "*", engine.Forget: "/", engine.Move: ">",
 }
 
 func compact(b json.RawMessage) string {
@@ -78,6 +78,8 @@ func writeChange(w io.Writer, ch apply.Change, indent string) {
 		fmt.Fprintf(w, "%s        protect %v, retain %v\n", indent, ch.Options.Protect, ch.Options.Retain)
 	case engine.Forget:
 		fmt.Fprintf(w, "%s        retained: forgotten, and left live as %s\n", indent, ch.Physical)
+	case engine.Move:
+		fmt.Fprintf(w, "%s        moves to %s\n", indent, ch.To)
 	}
 }
 
@@ -86,8 +88,12 @@ func writeEvent(w io.Writer, e apply.Event) {
 	case apply.EventRound:
 		fmt.Fprintf(w, "round %d: %d ready, %d waiting\n", e.Round, e.Ready, e.Waiting)
 	case apply.EventDone:
-		if e.Action == engine.Forget {
+		switch e.Action {
+		case engine.Forget:
 			fmt.Fprintf(w, "  %-3s %s  forgotten, left live as %s\n", sigil[e.Action], e.Key, e.Physical)
+			return
+		case engine.Move:
+			fmt.Fprintf(w, "  %-3s %s  moved to %s\n", sigil[e.Action], e.Key, e.To)
 			return
 		}
 		fmt.Fprintf(w, "  %-3s %s  done\n", sigil[e.Action], e.Key)

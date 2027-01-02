@@ -149,7 +149,7 @@
 == 26-option-unknown
    expect: E_OPTION at line 4. timeout is no option, and the message lists the ones there are. 
       create  fake.s3.Bucket:assets props={}  (steier.js:3)
-      E_OPTION at steier.js:4: fake.dns.Record has no option timeout. The options are dependsOn, protect, retain
+      E_OPTION at steier.js:4: fake.dns.Record has no option timeout. The options are dependsOn, protect, retain, renamedFrom
 == 27-option-dependson-key
    expect: one record in dependsOn is a dep, without a list. Then E_OPTION at line 5, as a key is not a record. 
       create  fake.s3.Bucket:assets props={}  (steier.js:3)
@@ -173,3 +173,22 @@
       same    fake.s3.Bucket:logs options={"retain":true} props={}  (steier.js:4)
       create  fake.s3.Bucket:media options={"protect":true,"retain":true} props={}  (steier.js:5)
       complete, outputs={"outputs":{},"deps":[]}
+== 32-renamed-from
+   expect: assets takes old's row, so it is same with moveFrom, and its arn is known from that row. www reads it, 
+      same    fake.s3.Bucket:assets moveFrom=fake.s3.Bucket:old options={"renamedFrom":"fake.s3.Bucket:old"} props={}  (steier.js:4)
+      same    fake.dns.Record:www deps=fake.s3.Bucket:assets props={"name":"www","value":"arn:fake:old"}  (steier.js:5)
+      update  fake.s3.Bucket:media moveFrom=fake.s3.Bucket:logs options={"renamedFrom":"fake.s3.Bucket:logs"} props={"name":"media"}  (steier.js:6)
+      complete, outputs={"outputs":{},"deps":[]}
+== 33-renamed-from-both
+   expect: E_RENAME at line 3, as both the old key and the new one have a row. 
+      E_RENAME at steier.js:3: fake.s3.Bucket:assets says it was renamed from fake.s3.Bucket:old, but both have a row. Take renamedFrom off, and apply deletes the old one as the program no longer declares it
+== 34-renamed-from-none
+   expect: E_RENAME at line 3, as neither key has a row: a mistyped old key would otherwise create a second bucket. 
+      E_RENAME at steier.js:3: fake.s3.Bucket:assets says it was renamed from fake.s3.Bucket:olde, but neither has a row. Check the old key, or take renamedFrom off to create it
+== 35-renamed-from-declared
+   expect: E_RENAME at line 4, as the old key is declared after the one renamed from it. 
+      same    fake.s3.Bucket:assets moveFrom=fake.s3.Bucket:old options={"renamedFrom":"fake.s3.Bucket:old"} props={}  (steier.js:3)
+      E_RENAME at steier.js:4: fake.s3.Bucket:old is declared, and fake.s3.Bucket:assets says it was renamed from it
+== 36-renamed-from-form
+   expect: E_OPTION at line 3, as renamedFrom names a key of another type. 
+      E_OPTION at steier.js:3: renamedFrom of fake.s3.Bucket:assets is the key it had before, a literal string such as "fake.s3.Bucket:old"

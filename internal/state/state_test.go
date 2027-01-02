@@ -283,3 +283,33 @@ func TestSecrets(t *testing.T) {
 		t.Errorf("Redact = %q", got)
 	}
 }
+
+func TestMoveKeepsGenerationsAndDependents(t *testing.T) {
+	w := initProject(t)
+	ctx := context.Background()
+	st, _ := w.Stage("dev")
+	s, _ := st.Load(ctx)
+	_ = s.Record(ctx, "old", &Row{}, "providers/x")
+	_ = s.Record(ctx, "file", &Row{Deps: []string{"old"}}, "providers/x")
+	before := s.Get("file")
+	if err := s.Move(ctx, "old", "new"); err != nil {
+		t.Fatal(err)
+	}
+	file := s.Get("file")
+	if s.Get("old") != nil || s.Get("new").Gen != 1 {
+		t.Errorf("after the move: old %+v, new %+v", s.Get("old"), s.Get("new"))
+	}
+	if strings.Join(file.Deps, ",") != "new" || file.DepGens["new"] != 1 || len(file.DepGens) != 1 {
+		t.Errorf("the dependent is %+v", file)
+	}
+	if strings.Join(before.Deps, ",") != "old" {
+		t.Error("the move changed a stored row in place")
+	}
+	if err := s.Move(ctx, "old", "new"); err == nil {
+		t.Error("a second move of a row that is gone succeeded")
+	}
+	again, _ := st.Load(ctx)
+	if again.Get("new") == nil || again.Get("old") != nil {
+		t.Error("the move was not saved")
+	}
+}
