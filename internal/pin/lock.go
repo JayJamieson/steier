@@ -181,3 +181,21 @@ func (p *Pinned) Recorded(ctx context.Context, o provider.Origin) (string, error
 	}
 	return p.Fetcher.Folder(ctx, src, Entry{Commit: o.Commit, SHA256: o.SHA256})
 }
+
+// LockDir is steier lock in the project dir: it pins sources, as Lock
+// does, against dir's steier.lock, and writes the result there. A project
+// with no remote source and no steier.lock gets none.
+func (f *Fetcher) LockDir(ctx context.Context, dir string, sources []provider.Source, update bool) ([]Change, error) {
+	old, err := ReadLock(dir)
+	if err != nil {
+		return nil, err
+	}
+	next, changes, err := f.Lock(ctx, old, sources, update)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(filepath.Join(dir, LockFile)); errors.Is(err, fs.ErrNotExist) && len(next.Providers) == 0 {
+		return changes, nil
+	}
+	return changes, next.Write(dir)
+}
