@@ -76,11 +76,21 @@ Resource options add three changes that call no provider:
 ```text
  move     renamedFrom found the row under its old key. A round of its own, before anything else:
           the row takes the new key, keeps its gen, and other rows' deps and depGens follow it
- mark     only protect, retain or timeouts changed: the row records it
+ mark     only protect, retain, timeouts or retry changed: the row records it
  forget   a retained row left the program, or met a destroy: drop the row, name the physical ID
 ```
 
 What leaves the program is decided once a pass is complete, before any change runs. A protected row among it, retained or not, stops the run with `E_PROTECTED`, and so does a replace of one in the pass. The row's flag counts, not the program's, so taking `protect` off is a deploy of its own. A moved row keeps what its provider made under the old key: a moved VM keeps the tag of its old key, so it is not found again by tag if lost from the state.
+
+Each Apply and Delete a change makes runs within its resource's limits:
+
+```text
+ timeouts   option → the type's in schema.json → the provider's own (20 minutes for a driver)
+            a context deadline around the call. Past it: E_TIMEOUT, not tried again; the next apply picks it up
+ retry      an error whose code schema.json lists as transient is tried again, up to attempts tries,
+            waiting 1s, 2s, 4s ... up to 30s between them. Ctrl-C or steier abort stops the waiting
+ a dropped resource, and destroy, use the limits its row recorded
+```
 
 ## Keeping apply honest
 
