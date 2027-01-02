@@ -108,6 +108,21 @@ type Result struct {
 	Code      string        `json:"code"`
 	Edits     int           `json:"edits"`
 	Providers []ProviderRef `json:"providers"`
+	// Imports are the modules the file names: each import and export
+	// from, and each import(), in the order written.
+	Imports []Import `json:"imports"`
+	// Exports are the names the file exports itself, default included,
+	// and ExportAll the modules it re-exports with export * from.
+	Exports   []string `json:"exports"`
+	ExportAll []string `json:"exportAll"`
+}
+
+// Import is a module a file names. Spec is empty for an import() whose
+// specifier is not a literal.
+type Import struct {
+	Spec    string `json:"spec"`
+	Dynamic bool   `json:"dynamic,omitempty"`
+	At      string `json:"at"`
 }
 
 // Rewrite instruments one file. file is the project-relative name used in

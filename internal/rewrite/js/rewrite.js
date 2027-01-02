@@ -65,6 +65,19 @@ function bindings(ast) {
   return count;
 }
 
+// patternNames returns the names a binding pattern binds, as an object's
+// keys in the order written.
+function patternNames(p, out = {}) {
+  switch (p?.type) {
+    case "Identifier": out[p.name] = true; break;
+    case "ObjectPattern": for (const q of p.properties) patternNames(q.type === "RestElement" ? q.argument : q.value, out); break;
+    case "ArrayPattern": for (const q of p.elements) patternNames(q, out); break;
+    case "AssignmentPattern": patternNames(p.left, out); break;
+    case "RestElement": patternNames(p.argument, out); break;
+  }
+  return out;
+}
+
 // topConsts maps each const declared at the top of the file to its value.
 function topConsts(ast) {
   const out = new Map();
@@ -137,9 +150,33 @@ export function rewrite(src, file) {
 
   let edits = 0;
   const providers = [];
+  // What the file imports and exports, so steier can confine a provider's
+  // components to its folder and name them without running them.
+  const imports = [], exports = [], exportAll = [];
+  const at = (n) => `${file}:${n.loc.start.line}:${n.loc.start.column + 1}`;
+  const exportName = (n) => (n.type === "Literal" ? n.value : n.name);
   let consts = null, bound = null;
   function visit(n) {
     switch (n.type) {
+      case "ImportDeclaration":
+        imports.push({ spec: n.source.value, at: at(n) }); break;
+      case "ImportExpression": {
+        const s = unparen(n.source);
+        imports.push({ spec: isText(s) ? text(s) : "", dynamic: true, at: at(n) }); break;
+      }
+      case "ExportAllDeclaration":
+        imports.push({ spec: n.source.value, at: at(n) });
+        if (n.exported) exports.push(exportName(n.exported));
+        else exportAll.push(n.source.value);
+        break;
+      case "ExportNamedDeclaration":
+        if (n.source) imports.push({ spec: n.source.value, at: at(n) });
+        for (const s of n.specifiers) exports.push(exportName(s.exported));
+        if (n.declaration?.id) exports.push(n.declaration.id.name);
+        for (const d of n.declaration?.declarations ?? []) exports.push(...Object.keys(patternNames(d.id)));
+        break;
+      case "ExportDefaultDeclaration":
+        exports.push("default"); break;
       case "IfStatement": case "WhileStatement": case "DoWhileStatement": case "ConditionalExpression":
         wrap(n.test, "test"); edits++; break;
       case "ForStatement":
@@ -228,5 +265,5 @@ export function rewrite(src, file) {
     if (w) { out += w.t; i = w.e; }
   }
   out += src.slice(i);
-  return { code: out, edits, providers };
+  return { code: out, edits, providers, imports, exports, exportAll };
 }
