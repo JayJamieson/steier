@@ -21,7 +21,7 @@ Commands that use a stage also take this flag:
 
 The stage commands are `plan`, `apply`, `destroy`, `refresh`, `status`, `schema`, `secret` and `abort`. `init`, `reference`, `stage` and `lock` reject `--stage`.
 
-A flag may come before the command, between arguments, or after them, as in `steier --dir web plan` and `steier stage rm prod --force`. A flag takes one dash or two. An unknown flag is a usage error, with exit code 2.
+A flag may come between arguments or after them, as in `steier stage rm prod --force`. Before the command, only `--dir`, `--stage` and flags that take no value may come, as in `steier --dir web plan`. steier reads the word after any other flag, such as `--out` or `--plan`, as the command, so `steier --out plan.json plan` is an unknown command. A flag takes one dash or two. An unknown flag is a usage error, with exit code 2.
 
 `steier --version`, `steier -version` and `steier version` print the version. `steier --help`, `steier -h` and `steier help` print the usage to stdout and exit 0. `steier` with no command prints the usage to stderr and exits 2.
 
