@@ -40,7 +40,8 @@ var prelude string
 // EntryFile is the program's entry module in the project directory.
 const EntryFile = "steier.js"
 
-// Action is what applying a declaration would do.
+// Action is what applying a change would do. The set is closed: a plan,
+// a saved plan's branches and the apply loop know only these.
 type Action string
 
 const (
@@ -49,7 +50,16 @@ const (
 	Update  Action = "update"
 	Replace Action = "replace"
 	Delete  Action = "delete"
+	// Mark records a change of protect on the row, with no provider call.
+	Mark Action = "mark"
 )
+
+// Options are what a declaration's third argument says, besides dependsOn,
+// which becomes Deps.
+type Options struct {
+	// Protect fails a plan or destroy that would delete or replace it.
+	Protect bool `json:"protect,omitempty"`
+}
 
 // Decl is one resource the program declared in a pass.
 type Decl struct {
@@ -60,6 +70,7 @@ type Decl struct {
 	Action   Action          `json:"action"`
 	Props    json.RawMessage `json:"props"`
 	Deps     []string        `json:"deps"`
+	Options  Options         `json:"options"`
 	At       string          `json:"at"`
 }
 

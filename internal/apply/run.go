@@ -141,8 +141,19 @@ func (r *Runner) Apply(ctx context.Context, proj *engine.Project, approved *Save
 		rows := r.State.Snapshot()
 		markStale(p.Decls, rows)
 		byKey := map[string]engine.Decl{}
+		declared := map[string]bool{}
 		for _, d := range p.Decls {
 			byKey[d.Key] = d
+			declared[d.Key] = true
+		}
+		// What leaves the program is known once a pass is complete. A
+		// protected row among it stops the run before anything changes.
+		var leave []Change
+		if p.Stop == nil {
+			var err error
+			if leave, err = leaving(rows, declared); err != nil {
+				return end(Failed, provider.Code(err), "%s", err.Error())
+			}
 		}
 		var ready, waiting []engine.Decl
 		for _, d := range p.Decls {
@@ -151,7 +162,7 @@ func (r *Runner) Apply(ctx context.Context, proj *engine.Project, approved *Save
 			}
 			settled := d.Resolved()
 			for _, dep := range d.Deps {
-				if dd, ok := byKey[dep]; ok && dd.Action != engine.Same {
+				if dd, ok := byKey[dep]; ok && !quiet(dd.Action) {
 					settled = false
 				}
 			}
@@ -168,29 +179,19 @@ func (r *Runner) Apply(ctx context.Context, proj *engine.Project, approved *Save
 			if p.Stop != nil {
 				return end(Failed, "", "stuck at %s: %s %s", p.Stop.At, p.Stop.Why, p.Stop.Key)
 			}
-			declared := map[string]bool{}
-			for k := range byKey {
-				declared[k] = true
-			}
-			dels := orphans(rows, declared)
 			if approved != nil {
 				next := map[string]engine.Action{}
-				for _, k := range dels {
-					next[k] = engine.Delete
+				for _, c := range leave {
+					next[c.Key] = c.Action
 				}
 				if ok, miss := approved.allows(applied, next); !ok {
 					return incomplete(miss)
 				}
 			}
-			for _, k := range dels {
-				if r.aborted() {
-					return end(Aborted, "", "stopped by steier abort before deleting %s", k)
-				}
-				if err := r.delete(ctx, k, rows[k]); err != nil {
-					r.emit(Event{Kind: EventFailed, Key: k, Action: engine.Delete, Err: firstLine(err)})
-					return end(Failed, provider.Code(err), "delete %s: %s", k, firstLine(err))
-				}
-				r.emit(Event{Kind: EventDone, Key: k, Action: engine.Delete})
+			if stopped, err := r.leave(ctx, leave, rows); err != nil {
+				return end(Failed, provider.Code(err), "%s", err.Error())
+			} else if stopped != "" {
+				return end(Aborted, "", "stopped by steier abort before %s", stopped)
 			}
 			var out struct {
 				Outputs json.RawMessage `json:"outputs"`
@@ -270,11 +271,16 @@ func (r *Runner) delete(ctx context.Context, key string, row *state.Row) error {
 }
 
 func (r *Runner) applyOne(ctx context.Context, d engine.Decl) error {
+	prior := r.State.Get(d.Key)
+	if d.Action == engine.Mark && prior != nil {
+		next := *prior
+		next.Protect = d.Options.Protect
+		return r.State.Put(ctx, d.Key, &next)
+	}
 	p, err := r.providerFor(d.Provider)
 	if err != nil {
 		return err
 	}
-	prior := r.State.Get(d.Key)
 	if d.Action == engine.Replace && prior != nil {
 		if err := r.delete(ctx, d.Key, prior); err != nil {
 			return fmt.Errorf("delete before replace: %w", err)
@@ -294,31 +300,57 @@ func (r *Runner) applyOne(ctx context.Context, d engine.Decl) error {
 	if rel, err := filepath.Rel(r.Engine.Env.Dir, dir); err == nil {
 		dir = filepath.ToSlash(rel)
 	}
-	return r.State.Record(ctx, d.Key, &state.Row{Type: d.Type, Provider: d.Provider, Config: d.Config, Props: d.Props, Outputs: out.Outputs, Deps: d.Deps, Physical: out.Physical}, dir)
+	row := &state.Row{Type: d.Type, Provider: d.Provider, Config: d.Config, Props: d.Props, Outputs: out.Outputs, Deps: d.Deps, Physical: out.Physical,
+		Protect: d.Options.Protect}
+	return r.State.Record(ctx, d.Key, row, dir)
 }
 
-// Destroy deletes every row, dependents first.
+// leave carries out what leaving planned, in order, until one fails or
+// steier abort asks the run to stop. It returns the change the abort
+// stopped it before.
+func (r *Runner) leave(ctx context.Context, changes []Change, rows map[string]*state.Row) (stopped string, err error) {
+	for _, c := range changes {
+		if r.aborted() {
+			return fmt.Sprintf("%s %s", c.Action, c.Key), nil
+		}
+		if err := r.delete(ctx, c.Key, rows[c.Key]); err != nil {
+			r.emit(Event{Kind: EventFailed, Key: c.Key, Action: c.Action, Err: firstLine(err)})
+			return "", provider.WithCode(provider.Code(err), fmt.Errorf("%s %s: %s", c.Action, c.Key, firstLine(err)))
+		}
+		r.emit(Event{Kind: EventDone, Key: c.Key, Action: c.Action})
+	}
+	return "", nil
+}
+
+// DestroyPlan is what a destroy would do to each row, dependents first. It
+// fails with E_PROTECTED when any row is protected.
+func (r *Runner) DestroyPlan() ([]Change, error) {
+	return leaving(r.State.Snapshot(), nil)
+}
+
+// Destroy deletes every row, dependents first. A protected row stops it
+// before anything is deleted.
 func (r *Runner) Destroy(ctx context.Context) Result {
 	start := time.Now()
-	var res Result
-	for _, k := range orphans(r.State.Snapshot(), nil) {
-		if r.aborted() {
-			res.Status, res.Message = Aborted, "stopped by steier abort before deleting "+k
-			break
-		}
-		if err := r.delete(ctx, k, r.State.Get(k)); err != nil {
-			e := Event{Kind: EventFailed, Key: k, Action: engine.Delete, Err: firstLine(err)}
-			res.Events = append(res.Events, e)
-			r.emit(e)
-			res.Status, res.Code, res.Message = Failed, provider.Code(err), fmt.Sprintf("delete %s: %s", k, firstLine(err))
-			break
-		}
-		e := Event{Kind: EventDone, Key: k, Action: engine.Delete}
+	res := Result{Status: Converged}
+	progress := r.Progress
+	r.Progress = func(e Event) {
 		res.Events = append(res.Events, e)
-		r.emit(e)
+		if progress != nil {
+			progress(e)
+		}
 	}
-	if res.Status == "" {
-		res.Status = Converged
+	defer func() { r.Progress = progress }()
+	changes, err := r.DestroyPlan()
+	var stopped string
+	if err == nil {
+		stopped, err = r.leave(ctx, changes, r.State.Snapshot())
+	}
+	switch {
+	case err != nil:
+		res.Status, res.Code, res.Message = Failed, provider.Code(err), err.Error()
+	case stopped != "":
+		res.Status, res.Message = Aborted, "stopped by steier abort before "+stopped
 	}
 	res.Elapsed = time.Since(start)
 	return res

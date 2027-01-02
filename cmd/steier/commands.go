@@ -172,7 +172,9 @@ func cmdStage(ctx context.Context, c *cli, args []string) int {
 		report(c, map[string]any{"created": args[1]}, "created stage %s\n", args[1])
 	case args[0] == "rm" && len(args) == 2:
 		n, err := ws.RemoveStage(ctx, args[1], c.force)
-		if err != nil {
+		if code := provider.Code(err); code != "" {
+			return c.errorf("%s: %v", code, err)
+		} else if err != nil {
 			return c.errorf("%v", err)
 		}
 		msg := fmt.Sprintf("removed stage %s", args[1])
@@ -335,11 +337,12 @@ func cmdDestroy(ctx context.Context, c *cli, args []string) int {
 	if err := s.loadRecorded(); err != nil {
 		return c.errorf("%v", err)
 	}
-	if n := s.state.Len(); n > 0 && c.interactive && !c.yes && !c.json {
-		for _, k := range s.state.Keys() {
-			fmt.Fprintf(c.stdout, "  -   %s\n", k)
+	// A destroy that would fail is not worth asking about: Destroy reports it.
+	if changes, err := s.runner.DestroyPlan(); err == nil && len(changes) > 0 && c.interactive && !c.yes && !c.json {
+		for _, ch := range changes {
+			writeChange(c.stdout, ch, "")
 		}
-		if !c.confirm(fmt.Sprintf("delete these %d resource(s)?", n)) {
+		if !c.confirm(fmt.Sprintf("destroy these %d resource(s)?", len(changes))) {
 			fmt.Fprintln(c.stdout, "nothing deleted")
 			return 1
 		}

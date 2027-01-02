@@ -4,6 +4,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -92,6 +93,10 @@ func writePlan(b *strings.Builder, pl *Plan, indent string) {
 		deps := ""
 		if len(d.Deps) > 0 {
 			deps = " deps=" + strings.Join(d.Deps, ",")
+		}
+		if d.Options != (Options{}) {
+			o, _ := json.Marshal(d.Options)
+			deps += " options=" + string(o)
 		}
 		fmt.Fprintf(b, "%s      %-7s %s%s props=%s  (%s)\n", indent, d.Action, d.Key, deps, d.Props, d.At)
 	}

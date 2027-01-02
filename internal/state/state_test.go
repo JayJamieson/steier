@@ -61,8 +61,14 @@ func TestInitAndStages(t *testing.T) {
 	if err := s.Record(ctx, "a", &Row{Type: "t"}, "providers/x"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w2.RemoveStage(ctx, "prod", false); err == nil {
-		t.Error("RemoveStage removed a stage holding resources without --force")
+	if _, err := w2.RemoveStage(ctx, "prod", false); err == nil || provider.Code(err) != "" {
+		t.Errorf("RemoveStage without --force of a stage holding resources = %v", err)
+	}
+	if err := s.Put(ctx, "a", &Row{Type: "t", Protect: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w2.RemoveStage(ctx, "prod", false); provider.Code(err) != "E_PROTECTED" {
+		t.Errorf("RemoveStage without --force of a stage holding a protected resource = %v", err)
 	}
 	if n, err := w2.RemoveStage(ctx, "prod", true); err != nil || n != 1 {
 		t.Errorf("RemoveStage(force) = %d, %v", n, err)

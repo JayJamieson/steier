@@ -288,7 +288,7 @@
 
   // readOptions reads a declaration's third argument, in the only forms it
   // takes. dependsOn becomes deps; the rest travels to Go as options.
-  const OPTION_NAMES = ["dependsOn"];
+  const OPTION_NAMES = ["dependsOn", "protect"];
   function readOptions(type, key, o, deps) {
     const out = {};
     if (o === undefined || o === null) return out;
@@ -306,6 +306,10 @@
           for (const r of list) deps.add(lab(r).key);
           break;
         }
+        case "protect":
+          if (typeof v !== "boolean") fail("E_OPTION", `${k} of ${key} is true or false, known before apply`);
+          if (v) out[k] = true;
+          break;
       }
     }
     return out;
@@ -330,7 +334,7 @@
     }
     const deps = new Set();
     const sprops = ser(props, deps);
-    readOptions(type, key, options, deps);
+    const opts = readOptions(type, key, options, deps);
     deps.delete(key);
     const sconfig = ser(inst.config, deps);
     const row = STATE[key];
@@ -343,7 +347,14 @@
     else if (resolved && text === nativeStringify(row.props) && nativeStringify(sconfig) === nativeStringify(row.config ?? {})) action = "same";
     else if (propNames.some((k) => schema.props[k]?.replace && differs(k))) action = "replace";
     else action = "update";
-    __emit(nativeStringify({ key, type, provider: inst.name, config: sconfig, action, props: sprops, deps: [...deps].sort(), at: where() }));
+    // The row's protect holds until a deploy records it off, so taking it
+    // off and replacing in one plan still fails.
+    if (action === "replace" && (opts.protect || row.protect)) {
+      const why = propNames.filter((k) => schema.props[k]?.replace && differs(k)).join(", ");
+      fail("E_PROTECTED", `${key} is protected, and a change of ${why} replaces it. Take protect off in a deploy of its own first`);
+    }
+    if (action === "same" && !!opts.protect !== !!row.protect) action = "mark";
+    __emit(nativeStringify({ key, type, provider: inst.name, config: sconfig, action, props: sprops, deps: [...deps].sort(), options: opts, at: where() }));
     const cache = Object.create(null);
     const rec = new Proxy({}, {
       get(t, k) {
