@@ -827,6 +827,24 @@
   } }.join });
   // String(list) stays text, so a pending part in it is a plain cut there.
   Object.defineProperty(Array.prototype, "toString", { writable: true, configurable: true, value: { toString() { return nativeJoin.call(this); } }.toString });
+  // A built-in that computes from a known value keeps where it came from,
+  // so what takes the result still depends on its resource. On a pending
+  // value it is a plain cut.
+  function keepsFrom(obj, name, label) {
+    const orig = obj[name];
+    if (typeof orig !== "function") return;
+    const wrapped = new Proxy(orig, {
+      apply(t, self, args) {
+        const p = anyPending(args);
+        if (p) cutPlain(p, `${label} computes from it`);
+        const from = [...new Set(args.flatMap((a) => lab(a)?.from ?? []))];
+        return wrapKnown(Reflect.apply(t, self, args.map(unwrapDeep)), from);
+      },
+    });
+    Object.defineProperty(obj, name, { writable: true, configurable: true, value: wrapped });
+  }
+  for (const m of Object.getOwnPropertyNames(Math)) if (m !== "random") keepsFrom(Math, m, `Math.${m}`);
+  for (const m of ["parseInt", "parseFloat"]) keepsFrom(globalThis, m, m);
   for (const m of ["has", "add", "delete"]) guard(Set.prototype, m, `Set.${m} compares it by identity`);
   for (const m of ["get", "set", "has", "delete"]) guard(Map.prototype, m, `Map.${m} compares it by identity`);
   guard(Object, "is", "Object.is compares it by identity");
