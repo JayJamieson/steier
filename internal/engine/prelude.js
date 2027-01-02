@@ -14,6 +14,11 @@
   const IMPORTS = JSON.parse(__IMPORTS);
   const STACKS = JSON.parse(__STACKS);
   const PROVIDER_NAMES = JSON.parse(__PROVIDER_NAMES);
+  // MOUNTS maps where each provider's component modules are in the
+  // sandbox to how locations name them. COMPONENTS holds each provider's
+  // components.js namespace, once __steierComponents registers it.
+  const MOUNTS = Object.entries(JSON.parse(__MOUNTS));
+  const COMPONENTS = Object.create(null);
   const typeSchema = (full) => {
     const [provider, ...rest] = full.split(".");
     return PROVIDERS[provider]?.types?.[rest.join(".")];
@@ -26,7 +31,10 @@
   function where() {
     for (const line of new Error().stack.split("\n")) {
       const m = line.match(/([\w./-]+\.js):(\d+)(?::(\d+))?/);
-      if (m && m[1] !== "__entry.js") return `${m[1]}:${m[2]}`;
+      if (m && m[1] !== "__entry.js") {
+        const mount = MOUNTS.find(([from]) => m[1].startsWith(from));
+        return `${mount ? mount[1] + m[1].slice(mount[0].length) : m[1]}:${m[2]}`;
+      }
     }
     return "?";
   }
@@ -491,10 +499,17 @@
       if (f.secret && !sec && inst.config[k] !== undefined) fail("E_SECRET_LITERAL", `config ${k} of provider ${name} takes a secret handle, not a literal`);
       if (!f.secret && !f.secretOk && sec) fail("E_SECRET_LEAK", `config ${k} of provider ${name} is not a secret field`);
     }
-    return new Proxy({}, {
+    const self = new Proxy({}, {
       get(t, svc) {
         if (typeof svc === "symbol") return undefined;
-        return new Proxy({}, {
+        const comps = COMPONENTS[name];
+        if (comps && Object.hasOwn(comps, svc)) return component(self, name, svc, comps[svc]);
+        // A service is not called, so calling one names what can be.
+        return new Proxy(function () {}, {
+          apply() {
+            const has = Object.keys(comps ?? {});
+            fail("E_UNKNOWN_TYPE", `${name} has no type, read or component ${svc}. A type is called as ${name}.<service>.<Type>(...)${has.length ? `, and its components are ${has.join(", ")}` : ""}`);
+          },
           get(t2, typeName) {
             if (typeof typeName === "symbol") return undefined;
             const full = `${name}.${svc}.${typeName}`;
@@ -518,7 +533,30 @@
         });
       },
     });
+    return self;
   }
+
+  // component is the component fn of provider name, called on the
+  // instance self: fn(id, args, self) runs inside steier.component(id).
+  function component(self, name, comp, fn) {
+    return (id, args, ...rest) => {
+      if (rest.length > 0) fail("E_PROGRAM", `${name}.${comp} takes an ID and one object of arguments`);
+      if (lab(id)) fail("E_ID_DERIVED", `the ID of ${name}.${comp} is built from a resource output`);
+      if (typeof id !== "string" || id === "") fail("E_PROGRAM", `the ID of ${name}.${comp} is a string, such as "blog"`);
+      return scoped(id, () => fn(id, args ?? {}, self));
+    };
+  }
+
+  // __steierComponents registers what a provider's components.js exports.
+  // Each export is a component.
+  globalThis.__steierComponents = (name, ns, file) => {
+    for (const k of Object.keys(ns)) {
+      if (typeof ns[k] !== "function") fail("E_PROVIDER_LOAD", `${k} of provider ${name} is not a function. Every export of components.js is a component`, file);
+    }
+    COMPONENTS[name] = ns;
+  };
+
+  function scoped(id, fn) { const old = prefix; prefix = `${old}${id}/`; try { return fn(); } finally { prefix = old; } }
 
   function asset(path) {
     path = String(path);
@@ -598,7 +636,7 @@
     secret: (name) => make({ kind: "secret", ref: `secret:${name}` }),
     asset,
     outputs,
-    component(id, fn) { const old = prefix; prefix = `${old}${id}/`; try { return fn(); } finally { prefix = old; } },
+    component: scoped,
   });
 
   const RealDate = Date;
