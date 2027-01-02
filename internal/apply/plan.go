@@ -51,6 +51,9 @@ type View struct {
 	Error    string          `json:"error,omitempty"`
 	Outputs  json.RawMessage `json:"outputs,omitempty"`
 	Previews []*View         `json:"previews,omitempty"`
+	// secrets pins the secrets the plan's props take, for a saved plan. A
+	// plan's output does not show them.
+	secrets map[string]string
 }
 
 // Failed reports whether the program could not be planned: it failed to run
@@ -62,11 +65,12 @@ func (v *View) Failed() bool {
 // Complete reports whether the pass ran to the end of the program.
 func (v *View) Complete() bool { return v.Error == "" && v.Stop == nil }
 
-// NewView reads an engine plan against st.
-func NewView(pl *engine.Plan, st *state.State) *View {
+// NewView reads an engine plan against st. rotated holds the rows whose
+// secrets changed since they were applied.
+func NewView(pl *engine.Plan, st *state.State, rotated map[string]bool) *View {
 	rows := st.Snapshot()
 	p := pl.Pass
-	markStale(p.Decls, rows)
+	markStale(p.Decls, rows, rotated)
 	v := &View{Assume: pl.Assume, Changes: []Change{}, Stop: p.Stop}
 	if p.Err != nil {
 		v.Error, _, _ = strings.Cut(p.Err.Error(), "\n")
@@ -107,7 +111,7 @@ func NewView(pl *engine.Plan, st *state.State) *View {
 		v.Outputs = out.Outputs
 	}
 	for _, pv := range pl.Previews {
-		v.Previews = append(v.Previews, NewView(pv, st))
+		v.Previews = append(v.Previews, NewView(pv, st, rotated))
 	}
 	return v
 }
@@ -150,9 +154,10 @@ func sameJSON(a, b json.RawMessage) bool {
 func quiet(a engine.Action) bool { return a == engine.Same || a == engine.Mark }
 
 // markStale turns "same" or "mark" into "update" for a declaration whose
-// dependency was recreated after it was applied, or whose row refresh found
-// drifted.
-func markStale(decls []engine.Decl, rows map[string]*state.Row) {
+// dependency was recreated after it was applied, whose row refresh found
+// drifted, or whose row takes a secret that changed since, as rotated
+// holds.
+func markStale(decls []engine.Decl, rows map[string]*state.Row, rotated map[string]bool) {
 	for i, d := range decls {
 		row := rows[d.Key]
 		if d.MoveFrom != "" {
@@ -161,7 +166,7 @@ func markStale(decls []engine.Decl, rows map[string]*state.Row) {
 		if !quiet(d.Action) || row == nil {
 			continue
 		}
-		if row.Drifted {
+		if row.Drifted || rotated[d.Key] || (d.MoveFrom != "" && rotated[d.MoveFrom]) {
 			decls[i].Action = engine.Update
 			continue
 		}
@@ -241,6 +246,49 @@ func orphans(rows map[string]*state.Row, declared map[string]bool) []string {
 	return order
 }
 
+// rotatedRows are the rows that take a secret whose value no longer matches
+// the pin the row recorded. A secret r cannot resolve now is not counted:
+// the update that uses it would fail.
+func rotatedRows(rows map[string]*state.Row, r provider.SecretResolver) map[string]bool {
+	out := map[string]bool{}
+	if r == nil {
+		return out
+	}
+	values := map[string]*string{}
+	for k, row := range rows {
+		for name, pin := range row.Secrets {
+			v, ok := values[name]
+			if !ok {
+				if s, err := r.Resolve(name); err == nil {
+					v = &s
+				}
+				values[name] = v
+			}
+			if v != nil && !provider.PinMatches(pin, *v) {
+				out[k] = true
+			}
+		}
+	}
+	return out
+}
+
+// planSecrets are the names of the secrets the props of every pass of pl
+// take, each once.
+func planSecrets(pl *engine.Plan) []string {
+	var props []json.RawMessage
+	var walk func(*engine.Plan)
+	walk = func(pl *engine.Plan) {
+		for _, d := range pl.Pass.Decls {
+			props = append(props, d.Props)
+		}
+		for _, pv := range pl.Previews {
+			walk(pv)
+		}
+	}
+	walk(pl)
+	return provider.SecretNames(props...)
+}
+
 // Pins are other stacks' outputs a plan used: by the stack's key,
 // "<path>@<stage>", then by output name, the digest of its value, or
 // "absent" for a name the program asked about that the stack lacks.
@@ -288,12 +336,16 @@ func outputDigest(outputs json.RawMessage, name string) string {
 // branch is one way the approved plan can go: the main pass plus one chain
 // of previews.
 type Saved struct {
-	Version     int                        `json:"version"`
-	Stage       string                     `json:"stage"`
-	Fingerprint string                     `json:"fingerprint"`
-	Pins        Pins                       `json:"pins,omitempty"`
-	Branches    []map[string]engine.Action `json:"branches"`
-	Complete    bool                       `json:"complete"`
+	Version     int    `json:"version"`
+	Stage       string `json:"stage"`
+	Fingerprint string `json:"fingerprint"`
+	Pins        Pins   `json:"pins,omitempty"`
+	// Secrets pins each secret the plan's props take, by name: a
+	// fingerprint, never the value. Apply stops with E_SECRET_ROTATED when
+	// one no longer matches.
+	Secrets  map[string]string          `json:"secrets,omitempty"`
+	Branches []map[string]engine.Action `json:"branches"`
+	Complete bool                       `json:"complete"`
 }
 
 // Fingerprint hashes everything a plan depends on: the rewritten program,
@@ -333,7 +385,7 @@ func adoptionKey(key, physical string) string { return key + "@" + physical }
 // NewSaved records v as the approved plan for proj and st.
 func NewSaved(v *View, proj *engine.Project, st *state.State) *Saved {
 	bs, complete := branches(v, nil)
-	return &Saved{Version: 1, Stage: proj.Stage, Fingerprint: Fingerprint(proj, st, v.Pins), Pins: v.Pins, Branches: bs, Complete: complete}
+	return &Saved{Version: 1, Stage: proj.Stage, Fingerprint: Fingerprint(proj, st, v.Pins), Pins: v.Pins, Secrets: v.secrets, Branches: bs, Complete: complete}
 }
 
 func branches(v *View, inherited map[string]engine.Action) ([]map[string]engine.Action, bool) {

@@ -51,6 +51,11 @@ type Row struct {
 	// Attempts is the retry option's attempts as last applied, or zero for
 	// one try.
 	Attempts int `json:"attempts,omitempty"`
+	// Secrets pins each secret the props take, by its name, as last
+	// applied: a fingerprint, never the value (provider.PinSecret). A
+	// secret whose value no longer matches its pin makes the next plan
+	// update the row.
+	Secrets map[string]string `json:"secrets,omitempty"`
 }
 
 // Version is the state document's version. Version 1 had no outputs,
