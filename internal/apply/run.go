@@ -51,7 +51,9 @@ type Event struct {
 	Waiting int           `json:"waiting,omitempty"`
 	Key     string        `json:"key,omitempty"`
 	Action  engine.Action `json:"action,omitempty"`
-	Err     string        `json:"error,omitempty"`
+	// Physical names what a forget left live.
+	Physical string `json:"physical,omitempty"`
+	Err      string `json:"error,omitempty"`
 }
 
 func (r *Runner) emit(e Event) {
@@ -274,7 +276,7 @@ func (r *Runner) applyOne(ctx context.Context, d engine.Decl) error {
 	prior := r.State.Get(d.Key)
 	if d.Action == engine.Mark && prior != nil {
 		next := *prior
-		next.Protect = d.Options.Protect
+		next.Protect, next.Retain = d.Options.Protect, d.Options.Retain
 		return r.State.Put(ctx, d.Key, &next)
 	}
 	p, err := r.providerFor(d.Provider)
@@ -301,7 +303,7 @@ func (r *Runner) applyOne(ctx context.Context, d engine.Decl) error {
 		dir = filepath.ToSlash(rel)
 	}
 	row := &state.Row{Type: d.Type, Provider: d.Provider, Config: d.Config, Props: d.Props, Outputs: out.Outputs, Deps: d.Deps, Physical: out.Physical,
-		Protect: d.Options.Protect}
+		Protect: d.Options.Protect, Retain: d.Options.Retain}
 	return r.State.Record(ctx, d.Key, row, dir)
 }
 
@@ -313,23 +315,30 @@ func (r *Runner) leave(ctx context.Context, changes []Change, rows map[string]*s
 		if r.aborted() {
 			return fmt.Sprintf("%s %s", c.Action, c.Key), nil
 		}
-		if err := r.delete(ctx, c.Key, rows[c.Key]); err != nil {
+		var err error
+		if c.Action == engine.Forget {
+			err = r.State.Drop(ctx, c.Key)
+		} else {
+			err = r.delete(ctx, c.Key, rows[c.Key])
+		}
+		if err != nil {
 			r.emit(Event{Kind: EventFailed, Key: c.Key, Action: c.Action, Err: firstLine(err)})
 			return "", provider.WithCode(provider.Code(err), fmt.Errorf("%s %s: %s", c.Action, c.Key, firstLine(err)))
 		}
-		r.emit(Event{Kind: EventDone, Key: c.Key, Action: c.Action})
+		r.emit(Event{Kind: EventDone, Key: c.Key, Action: c.Action, Physical: c.Physical})
 	}
 	return "", nil
 }
 
-// DestroyPlan is what a destroy would do to each row, dependents first. It
-// fails with E_PROTECTED when any row is protected.
+// DestroyPlan is what a destroy would do to each row, dependents first:
+// delete it, or forget it when retained. It fails with E_PROTECTED when any
+// row is protected.
 func (r *Runner) DestroyPlan() ([]Change, error) {
 	return leaving(r.State.Snapshot(), nil)
 }
 
-// Destroy deletes every row, dependents first. A protected row stops it
-// before anything is deleted.
+// Destroy deletes every row, dependents first, and forgets retained ones.
+// A protected row stops it before anything is deleted.
 func (r *Runner) Destroy(ctx context.Context) Result {
 	start := time.Now()
 	res := Result{Status: Converged}

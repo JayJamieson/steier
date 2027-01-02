@@ -288,7 +288,7 @@
 
   // readOptions reads a declaration's third argument, in the only forms it
   // takes. dependsOn becomes deps; the rest travels to Go as options.
-  const OPTION_NAMES = ["dependsOn", "protect"];
+  const OPTION_NAMES = ["dependsOn", "protect", "retain"];
   function readOptions(type, key, o, deps) {
     const out = {};
     if (o === undefined || o === null) return out;
@@ -307,6 +307,7 @@
           break;
         }
         case "protect":
+        case "retain":
           if (typeof v !== "boolean") fail("E_OPTION", `${k} of ${key} is true or false, known before apply`);
           if (v) out[k] = true;
           break;
@@ -353,7 +354,7 @@
       const why = propNames.filter((k) => schema.props[k]?.replace && differs(k)).join(", ");
       fail("E_PROTECTED", `${key} is protected, and a change of ${why} replaces it. Take protect off in a deploy of its own first`);
     }
-    if (action === "same" && !!opts.protect !== !!row.protect) action = "mark";
+    if (action === "same" && (!!opts.protect !== !!row.protect || !!opts.retain !== !!row.retain)) action = "mark";
     __emit(nativeStringify({ key, type, provider: inst.name, config: sconfig, action, props: sprops, deps: [...deps].sort(), options: opts, at: where() }));
     const cache = Object.create(null);
     const rec = new Proxy({}, {

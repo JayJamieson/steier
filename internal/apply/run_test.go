@@ -324,3 +324,57 @@ func TestSavedPlanApprovesAMark(t *testing.T) {
 		t.Errorf("apply of the saved plan = %+v", res)
 	}
 }
+
+func TestRetainForgetsWithoutDeleting(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.write(`const fake = steier.provider("./fake")
+fake.s3.Bucket("assets", { name: "assets" }, { retain: true })
+fake.s3.Bucket("logs", { name: "logs" }, { retain: true })
+fake.s3.Bucket("tmp", { name: "tmp" })
+`)
+	f.mustConverge()
+	assets := f.runner.State.Get("fake.s3.Bucket:assets").Physical
+	n := len(f.fake.Calls())
+
+	f.write(`const fake = steier.provider("./fake")
+fake.s3.Bucket("logs", { name: "logs" }, { retain: true })
+fake.s3.Bucket("tmp", { name: "tmp" })
+`)
+	proj := f.project()
+	v := f.runner.Plan(ctx, proj)
+	if len(v.Changes) != 1 || v.Changes[0].Action != engine.Forget || v.Changes[0].Physical != assets {
+		t.Fatalf("plan = %+v", v.Changes)
+	}
+	res := f.runner.Apply(ctx, proj, NewSaved(v, proj, f.runner.State))
+	if res.Status != Converged || len(res.Events) != 1 || res.Events[0].Action != engine.Forget || res.Events[0].Physical != assets {
+		t.Errorf("apply of the saved plan = %+v", res)
+	}
+	if f.runner.State.Get("fake.s3.Bucket:assets") != nil || len(f.calls(n)) != 0 {
+		t.Errorf("the forget left the row, or called the provider: %v", f.calls(n))
+	}
+	if _, live := f.fake.Live()[assets]; !live {
+		t.Error("the forget deleted the bucket")
+	}
+
+	res = f.runner.Destroy(ctx)
+	if res.Status != Converged || f.runner.State.Len() != 0 || strings.Join(f.calls(n), ",") != "delete fake.s3.Bucket:tmp" {
+		t.Errorf("destroy = %+v with calls %v", res, f.calls(n))
+	}
+	if len(f.fake.Physicals()) != 2 {
+		t.Errorf("destroy left %v live, want both retained buckets", f.fake.Physicals())
+	}
+}
+
+func TestProtectComesBeforeRetain(t *testing.T) {
+	f := newFixture(t)
+	f.write(`steier.provider("./fake").s3.Bucket("assets", { name: "assets" }, { retain: true, protect: true })` + "\n")
+	f.mustConverge()
+	f.write(`steier.provider("./fake")` + "\n")
+	if res := f.apply(nil); res.Code != "E_PROTECTED" || f.runner.State.Len() != 1 {
+		t.Errorf("apply = %+v", res)
+	}
+	if res := f.runner.Destroy(context.Background()); res.Code != "E_PROTECTED" || f.runner.State.Len() != 1 {
+		t.Errorf("destroy = %+v", res)
+	}
+}

@@ -1,0 +1,2 @@
+{ "fake.s3.Bucket:assets": { "props": {}, "outputs": { "arn": "arn:fake:assets", "region": "us-east-1", "port": 443, "tags": ["a"], "endpoint": { "host": "h", "port": 443 } } },
+  "fake.s3.Bucket:logs": { "props": {}, "retain": true, "outputs": { "arn": "arn:fake:assets", "region": "us-east-1", "port": 443, "tags": ["a"], "endpoint": { "host": "h", "port": 443 } } } }

@@ -50,8 +50,12 @@ const (
 	Update  Action = "update"
 	Replace Action = "replace"
 	Delete  Action = "delete"
-	// Mark records a change of protect on the row, with no provider call.
+	// Mark records a change of protect or retain on the row, with no
+	// provider call.
 	Mark Action = "mark"
+	// Forget drops a retained row that left the program, with no provider
+	// call. What it recorded stays live.
+	Forget Action = "forget"
 )
 
 // Options are what a declaration's third argument says, besides dependsOn,
@@ -59,6 +63,9 @@ const (
 type Options struct {
 	// Protect fails a plan or destroy that would delete or replace it.
 	Protect bool `json:"protect,omitempty"`
+	// Retain forgets it, deleting nothing, when it leaves the program or
+	// on destroy.
+	Retain bool `json:"retain,omitempty"`
 }
 
 // Decl is one resource the program declared in a pass.

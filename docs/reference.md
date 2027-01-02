@@ -29,11 +29,13 @@ The third argument is options, in the only forms they take:
 slicer.vm.File("page", { /* props */ }, {
   dependsOn: [nginx],   // what resource calls returned, one or a list. Never a key
   protect: true,        // a plan or a destroy that would delete or replace it fails (E_PROTECTED)
+  retain: true,         // leaving the program, or a destroy, forgets it and leaves it live
 })
 ```
 
 - `dependsOn` is for an order no value expresses. Props that use another resource's outputs already wait for it.
 - `protect` is steier's own guard, kept in the state, so it still holds once the program stops declaring the resource. Turning it on or off with nothing else changed is a `mark` in the plan, with no provider call. Taking it off is a deploy of its own: a plan that takes it off and replaces or deletes the resource fails. `steier stage rm` refuses a stage holding a protected resource, and `--force` forgets it, deleting nothing, as it does every other resource.
+- `retain`: once the resource leaves the program, or on a destroy, steier drops its row and calls no provider. The plan shows it as a `forget` and names its physical ID, so it can be found again. steier then knows nothing of it. A replace still deletes it: `protect` guards against that. `protect` is checked first: a resource that is both is neither deleted nor forgotten while it is protected. Turning `retain` on or off alone is a `mark`, as with `protect`.
 - There is no other option. An unknown one, or a known one in another form, is `E_OPTION`.
 
 ## Known and pending values
