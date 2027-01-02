@@ -137,7 +137,15 @@
 == 23-includes
    expect: BOOLEAN CUT at line 4 on whether the region is in the list, two previews. 
       create  fake.s3.Bucket:assets props={}  (steier.js:3)
-      PLAIN CUT at steier.js:4: Array.includes compares it by identity (on fake.s3.Bucket:assets.region)
+      BOOLEAN CUT at steier.js:4:5: in:fake.s3.Bucket:assets.region:["eu-west-1","us-east-1"]
+    preview assuming in:fake.s3.Bucket:assets.region:["eu-west-1","us-east-1"]=true
+        create  fake.s3.Bucket:assets props={}  (steier.js:3)
+        create  fake.dns.Record:known-region props={"name":"k","value":"1"}  (steier.js:4)
+        complete, outputs={"outputs":{},"deps":[]}
+    preview assuming in:fake.s3.Bucket:assets.region:["eu-west-1","us-east-1"]=false
+        create  fake.s3.Bucket:assets props={}  (steier.js:3)
+        create  fake.dns.Record:unknown-region props={"name":"u","value":"1"}  (steier.js:5)
+        complete, outputs={"outputs":{},"deps":[]}
 == 24-array-join
    expect: the record is created with value {"$join": ["prefix:", pending arn]}, as a template would make it. 
       create  fake.s3.Bucket:assets props={}  (steier.js:3)
