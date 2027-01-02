@@ -6,7 +6,7 @@ A project is a directory with `steier.json` and an entry module, `steier.js`. Th
 
 | Name | What it does |
 | --- | --- |
-| `steier.provider(path, config)` | The provider in the folder at `path`, such as `steier.provider("./providers/slicer", { url: "/run/slicer.sock", token: steier.secret("slicer_token") })`. `path` is a string literal relative to the file that calls it, starting with `./` or `../`. Its types and reads hang off the result: `slicer.vm.VM(...)`, `slicer.groups.getGroup(...)`. `config` is passed to every call, and may hold secret handles where the provider's schema allows them. |
+| `steier.provider(source, config)` | The provider `source` names, such as `steier.provider("./providers/slicer", { url: "/run/slicer.sock", token: steier.secret("slicer_token") })`. `source` is a folder of the project, a GitHub folder at a ref or an archive URL, written so steier finds it without running the program: see Providers below. Its types and reads hang off the result: `slicer.vm.VM(...)`, `slicer.groups.getGroup(...)`. `config` is passed to every call, and may hold secret handles where the provider's schema allows them. |
 | `steier.secret(name)` | A handle to a secret, never its value. Only props marked `secretOk` or `secret` take it, alone or inside a template string. The value comes from `STEIER_SECRET_<NAME>` or from `steier secret set <name>`. |
 | `steier.asset(path)` | A file in the project, as `{ path, hash }`. Pass it to a prop that copies files, such as `source` of `slicer.vm.File`. Editing the file changes the hash, so the resource updates. |
 | `steier.outputs(path, { stage })` | Another stack's outputs as of its last apply, as plain data, such as `steier.outputs("../core", { stage: steier.stage })`. `path` is the other project's directory from this one's, starting with `./` or `../`, or `"."` for this project. `stage` is always written: `steier.stage` for the stage being planned, or a stage's name such as `"prod"`. See "Other stacks". |
@@ -87,7 +87,13 @@ slicer.vm.File("env", { vm: web.hostname, path: "/etc/app.env", content: `DB=${c
 
 | Code | Meaning |
 | --- | --- |
-| `E_UNKNOWN_PROVIDER` | `steier.provider` was reached in a way the loader could not see. Call it directly with a string literal path. |
+| `E_UNKNOWN_PROVIDER` | `steier.provider` was reached in a way the loader could not see. Call it directly, with its source written out. |
+| `E_PROVIDER_SOURCE` | A source that is not a literal, a conditional on `steier.stage` between sources or a top-level `const` bound to one, or that is none of the forms. |
+| `E_PROVIDER_LOAD` | A source names no provider: no folder with `schema.json` and `driver.js` at the path, in the repository or in the archive. |
+| `E_PROVIDER_UNLOCKED` | A remote source with no pin in `steier.lock`. Run `steier lock`. |
+| `E_PROVIDER_VERSION_CONFLICT` | One stage names two sources that give one provider name. Name one source for it everywhere. |
+| `E_PROVIDER_FETCH` | `steier lock` or a fetch of a pin failed: the host, the ref, or an archive steier refuses. |
+| `E_LOCK_MISMATCH` | A fetched or cached folder does not have the digest its pin holds. |
 | `E_UNKNOWN_TYPE` | The provider has no such type or read. |
 | `E_UNKNOWN_PROP` | The type has no such prop, or the provider no such config key. |
 | `E_NO_SUCH_ATTR` | The type has no such output. |
@@ -111,13 +117,36 @@ slicer.vm.File("env", { vm: web.hostname, path: "/etc/app.env", content: `DB=${c
 | `E_ASSET_MISSING` | `steier.asset` names a file that does not exist in the project. |
 | `E_PROGRAM` | The program wrote to a resource's outputs, or called `steier.provider` indirectly. |
 | `E_TIMEOUT` | At apply: a create, update or delete ran past its timeout. Apply again, or raise `timeouts`. |
-| `E_PLAN_STALE` | `apply --plan`: the program, a provider, the state or another stack's output the plan used changed since the plan. |
+| `E_PLAN_STALE` | `apply --plan`: the program, a provider, a provider's pin, the state or another stack's output the plan used changed since the plan. |
 | `E_STATE_CONFLICT` | Another run wrote the stage's state since this run read it, and changed more than `consumers` or `lease.abort` (see "Writers without the lock" in `docs/stores.md`). |
 | `E_LOCK_LOST` | Another run took over this run's lease on a shared store, or the lease expired before this run could renew it. The run stops, and the next apply adopts the change in flight by its tag. |
 
 ## Providers
 
-A provider is a folder with `schema.json` and `driver.js`, kept in the project, usually under `providers/`. The name in `schema.json` is the first part of every type and key it offers. steier does not fetch providers: copy the folder in. `docs/providers.md` is the contract for writing one.
+A provider is a folder with `schema.json` and `driver.js`. The name in `schema.json` is the first part of every type and key it offers. `docs/providers.md` is the contract for writing one. A program names it by its source:
+
+| Source | Is |
+| --- | --- |
+| `"./providers/x"`, `"../providers/x"` | A folder of the project, from the directory of the file that names it. It starts with `./` or `../`. |
+| `"github.com/owner/repo/path@ref"` | The folder `path` of a GitHub repository at a branch, tag or commit. Leave out `/path` for the repository's root and `@ref` for its default branch. |
+| `"https://host/provider.tgz"` | A gzipped tar of a provider folder, with `schema.json` at its root or in the one folder at its root. |
+
+steier ships no provider, so a bare name such as `"slicer"` is `E_PROVIDER_SOURCE`.
+
+A source is a string literal in the call, a conditional on `steier.stage` between sources, or a `const` at the top of the same file bound to one of those, so steier finds every source without running the program:
+
+```js
+const notes = steier.stage === "prod" ? "github.com/acme/infra/providers/notes@v1" : "./providers/notes"
+const n = steier.provider(notes, { url: "https://notes.example" })
+```
+
+A conditional's test compares `steier.stage` with a string, and may combine such tests with `!`, `&&` and `||`. A `let`, an imported name, a name the file binds twice and anything else are `E_PROVIDER_SOURCE`.
+
+Run `steier lock` after adding or changing a remote source, and commit `steier.lock`. It resolves each remote source of every stage, a GitHub ref to its commit, fetches it, and pins it by the commit and a SHA-256 digest of the folder's files. A pinned source keeps its pin, so a branch stays at its pinned commit until `steier lock --update`, and a pin no source names is dropped. Only `steier lock` resolves a ref. Every other command loads a remote provider by its pin, and a remote source with no pin is `E_PROVIDER_UNLOCKED`.
+
+steier keeps fetched folders in `$STEIER_CACHE_DIR`, or `steier` in the user's cache directory. When the cache lacks a pinned folder, as on a fresh checkout, a command fetches the pinned commit or URL again. A fetched or cached folder whose digest differs from its pin is `E_LOCK_MISMATCH`. A private repository needs `GITHUB_TOKEN`, which steier sends to the GitHub API. `STEIER_GITHUB_API` points steier at another API, such as GitHub Enterprise's.
+
+A folder of the project has no pin: it is versioned with the program, and a saved plan covers its files. One stage has one source for each provider name, so two sources that give one name are `E_PROVIDER_VERSION_CONFLICT`. A conditional gives each stage its own. The state records where each provider came from, with its pin, so `destroy` and `refresh` reach one the program no longer names.
 
 ## Slicer
 
