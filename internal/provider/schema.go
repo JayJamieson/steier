@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"time"
 )
 
 // Schema is what a provider offers a program. Type and read names are
@@ -35,6 +36,71 @@ type Schema struct {
 type Type struct {
 	Props   Fields `json:"props"`
 	Outputs Fields `json:"outputs"`
+	// Timeouts are how long each operation on the type may take, unless a
+	// resource's timeouts option says otherwise.
+	Timeouts Timeouts `json:"timeouts,omitzero"`
+}
+
+// DefaultTimeout bounds one provider call that no timeout names.
+const DefaultTimeout = 20 * time.Minute
+
+// Timeouts are how long a create, an update and a delete may take, each a
+// duration such as "30m" or "1h30m". An empty one is not set.
+type Timeouts struct {
+	Create string `json:"create,omitempty"`
+	Update string `json:"update,omitempty"`
+	Delete string `json:"delete,omitempty"`
+}
+
+// For returns the timeout of op, "create", "update" or "delete", or the
+// empty string.
+func (t Timeouts) For(op string) string {
+	switch op {
+	case "create":
+		return t.Create
+	case "update":
+		return t.Update
+	case "delete":
+		return t.Delete
+	}
+	return ""
+}
+
+// UnmarshalJSON refuses an operation other than create, update and delete.
+func (t *Timeouts) UnmarshalJSON(data []byte) error {
+	type plain Timeouts
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	var p plain
+	if err := dec.Decode(&p); err != nil {
+		return fmt.Errorf("timeouts take create, update and delete: %w", err)
+	}
+	*t = Timeouts(p)
+	return nil
+}
+
+// Check reports the first timeout that is not a duration.
+func (t Timeouts) Check() error {
+	for _, op := range []string{"create", "update", "delete"} {
+		if s := t.For(op); s != "" {
+			if _, err := ParseDuration(s); err != nil {
+				return fmt.Errorf("%s: %w", op, err)
+			}
+		}
+	}
+	return nil
+}
+
+var durationForm = regexp.MustCompile(`^([0-9]+(h|ms|m|s))+$`)
+
+// ParseDuration reads a timeout: whole numbers with units h, m, s or ms,
+// such as "30m" or "1h30m", adding up to more than zero.
+func ParseDuration(s string) (time.Duration, error) {
+	d, err := time.ParseDuration(s)
+	if err != nil || !durationForm.MatchString(s) || d <= 0 {
+		return 0, fmt.Errorf("%q is not a duration: write whole numbers with units h, m, s or ms, such as \"30m\" or \"1h30m\"", s)
+	}
+	return d, nil
 }
 
 // Read is one read. Its result is whatever JSON Provider.Read returns.
@@ -154,8 +220,8 @@ func ParseSchema(data []byte) (Schema, error) {
 var validName = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
 // Check reports the first problem with the schema: a name that is not a
-// lowercase identifier, a field with no type, or an echo that names no
-// string prop.
+// lowercase identifier, a field with no type, an echo that names no string
+// prop, or a timeout that is not a duration.
 func (s Schema) Check() error {
 	if !validName.MatchString(s.Name) {
 		return fmt.Errorf("schema: name %q must be a lowercase identifier, such as \"slicer\"", s.Name)
@@ -177,6 +243,9 @@ func (s Schema) Check() error {
 		}
 		if err := check(name+".outputs", t.Outputs); err != nil {
 			return err
+		}
+		if err := t.Timeouts.Check(); err != nil {
+			return fmt.Errorf("schema: %s timeouts %w", name, err)
 		}
 		for _, o := range t.Outputs {
 			if o.Echo == "" {
