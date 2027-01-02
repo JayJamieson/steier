@@ -1,20 +1,88 @@
-# Writing a state store
+# Write a state store
 
-By default each stage keeps its state in `.steier/stages/<stage>/state.json`, on one machine. A state store keeps it somewhere else, such as an HTTP service that several checkouts share.
+A state store keeps each stage's state somewhere other than `.steier/`, so that several machines can share it. It is a folder with a `store.js` that reads and writes one document per stage. This guide walks through the store for a small HTTP API in [`docs/example-store/http`](https://github.com/JayJamieson/steier/tree/main/docs/example-store/http). [State store API](store-api.md) is the full contract. To use a store, see [Share state between machines](shared-state.md).
 
-A store is a folder with one file:
+## Check that the backend can compare and swap
+
+steier relies on the store to refuse a write that would overwrite a copy it has not read. Pick a backend that can store a document only if it is still at a given version, and only if nothing is there yet, in one request.
+
+The example backend is an HTTP server with one document per path, behind a bearer token:
+
+- `GET` returns the document with its version in `ETag`, or 404.
+- `PUT` with `If-Match: <etag>` stores the body if the held version is still that one.
+- `PUT` with `If-None-Match: *` stores the body if nothing is held.
+- Either `PUT` answers 412 when the condition fails.
+
+Object stores with conditional writes, and databases with a version column, work the same way.
+
+## Create the folder
 
 ```text
 stores/http/
-  store.js   an ES module that reads and writes one stage's state
+  store.js
 ```
 
-`steier.json` names it, and the choice applies to every stage:
+Start `store.js` with the request each function sends. `config` comes from `steier.json`, and `config.token` is a secret handle that `steier:http` resolves when it sends the request.
+
+```js
+import { request } from "steier:http";
+
+function at({ project, stage, config }) {
+	return {
+		url: `${config.url}/${encodeURIComponent(project)}/${encodeURIComponent(stage)}`,
+		headers: { Authorization: { $join: ["Bearer ", config.token] } },
+	};
+}
+```
+
+Keep one document per project and stage. steier calls the store for every stage of the project, and another project's run may call it for a stage of this one.
+
+## Read the document
+
+`read` returns the document and its version, or `data: null` when the stage has none yet.
+
+```js
+export async function read(input) {
+	const { url, headers } = at(input);
+	const r = await request({ url, headers, response: "text" });
+	if (r.status === 404) return { data: null, version: null };
+	if (r.status !== 200) throw new Error(`GET ${url}: ${r.status} ${r.body}`);
+	return { data: r.body, version: r.headers.etag };
+}
+```
+
+Ask for `response: "text"`, so the document comes back as the exact string that `write` stored.
+
+## Write only over the version steier read
+
+`write` stores `data` only if the stored version is still `version`, or only if nothing is stored when `version` is `null`. On a mismatch, throw an `Error` named `E_STATE_CONFLICT`.
+
+```js
+export async function write(input) {
+	const { url, headers } = at(input);
+	if (input.version === null) headers["If-None-Match"] = "*";
+	else headers["If-Match"] = input.version;
+	const r = await request({ method: "PUT", url, headers, body: input.data, response: "text" });
+	if (r.status === 412) {
+		const e = new Error(`PUT ${url}: the server holds a newer version`);
+		e.name = "E_STATE_CONFLICT";
+		throw e;
+	}
+	if (r.status < 200 || r.status > 299) throw new Error(`PUT ${url}: ${r.status} ${r.body}`);
+	return { version: r.headers.etag };
+}
+```
+
+Return the new version. steier passes it back on the next `write`, so a run's writes chain one to the next.
+
+## Name the store in steier.json
+
+Add `state` to `steier.json`. Put each secret in `config` as a handle, because `steier.json` is committed.
 
 ```json
 {
   "name": "web",
-  "stages": ["dev", "prod"],
+  "stages": ["dev"],
   "state": {
     "store": "./stores/http",
     "config": { "url": "https://state.example", "token": { "$secret": "secret:state_token" } }
@@ -22,74 +90,34 @@ stores/http/
 }
 ```
 
-`store` is a path relative to the project and starts with `./` or `../`. `config` is any JSON value and reaches the store as it is. `steier.json` is committed, so put a secret in `config` as a handle and set its value with `steier secret set state_token` or `STEIER_SECRET_STATE_TOKEN`, as for a provider.
+Set the secret on each machine:
 
-Without `state`, steier uses the local file.
-
-`docs/example-store/http` is a complete store for a small HTTP API, and `TestExampleStore` in `cmd/steier/e2e_test.go` applies a project through it against a test server.
-
-## store.js
-
-The store exports two async functions. Each takes one object:
-
-```js
-export async function read({ project, stage, config }) {
-  return { data, version }
-}
-export async function write({ project, stage, config, data, version }) {
-  return { version }
-}
+```sh
+steier secret set state_token < state-token.txt
 ```
 
-- `data` is the stage's state document, a JSON text. `read` returns `null` for both when the stage has no state yet.
-- `version` is the store's own name for one stored document, such as an ETag or a generation number. steier keeps it and passes it back unchanged.
-- `write` stores `data` only if the stored version still equals `version`, and returns the new version. A `version` of `null` means nothing may be stored yet. On a mismatch, throw an `Error` whose `name` is `E_STATE_CONFLICT`.
-- Any other thrown `Error` fails the command with its message, as in a driver.
+## Test the store
 
-steier reads the state once when a command starts and writes it after every operation, so `write` runs many times in one apply. Each write names the version the previous one returned. If another run wrote in between, the write fails with `E_STATE_CONFLICT` and the run stops, unless that write changed only what a writer without the stage lock may change (see "Writers without the lock"). The operation in flight has happened but is not recorded, and the next apply adopts it by its tag, as after a crash (see "Idempotency" in `docs/providers.md`).
+steier has no command that calls a store on its own, so test it through a project against a test instance of the backend.
 
-A write that steier started still runs when the command is interrupted, because the change it records has already happened.
+1. Run `steier status`. It reads the store, and a new stage shows `0 resource(s)`.
+2. Run `steier apply --yes`, then `steier apply` again. The second run reports `converged in 1 round(s)` and leaves the document's content as it was. Its version still changes, because taking and releasing the lock are writes.
+3. Start a long `steier apply` in one checkout, and run `steier apply` in a second checkout of the same project. The second fails with `E_LOCKED` and names the first run's process, host and lease.
+4. Run `steier abort` in the second checkout. The first run stops once its changes in flight finish.
 
-Each call runs in a new ajar sandbox that is closed before the call returns, with the same platform as a driver: ajar's core platform, `steier:http` and `steier:fs` (see `docs/providers.md`). The store may import other modules in its folder and nothing outside it. Handles in `config` stay handles in JavaScript, and `steier:http` resolves them in Go when it sends the request. With `STEIER_JOURNAL_DIR` set, each call writes a journal named for the store's folder, such as `http-write-….jsonl`.
+The store passes when each step behaves as described. Check these cases too, because steier depends on each one:
 
-## Locking and abort
+| Call | Expected |
+| --- | --- |
+| `read` with nothing stored | `data: null` |
+| `write` with `version: null` and nothing stored | stores the document and returns a version |
+| `read` after that | the same document and version |
+| `write` with `version: null` over a stored document | throws `E_STATE_CONFLICT` |
+| `write` with the current version | stores the document and returns a new version |
+| `write` with an older version | throws `E_STATE_CONFLICT` |
 
-With a store, the stage lock is a lease kept in the state document itself. Every store gets a lock that works across machines, with no function of its own:
+`TestStoreOverHTTP` in [`internal/jsdriver/store_test.go`](https://github.com/JayJamieson/steier/blob/main/internal/jsdriver/store_test.go) checks the example store for these cases against `internal/storetest`, a fake of its HTTP backend. `TestExampleStore` in [`cmd/steier/e2e_test.go`](https://github.com/JayJamieson/steier/blob/main/cmd/steier/e2e_test.go) runs a project through it. Both are Go tests inside the steier module, and a module outside it cannot import `internal/` packages. To run the table against your own store, copy `TestStoreOverHTTP` into a checkout of steier and point it at your store folder and a fake of your backend. Otherwise, test through a project as above.
 
-```json
-"lease": { "holder": "9f2c61d0a4b3e817", "pid": 4242, "host": "ci-7",
-           "acquired": "2027-01-02T10:00:00Z", "expires": "2027-01-02T10:05:00Z", "abort": true }
-```
+## Move existing state into the store
 
-- Taking the lock is a `write` that adds a lease when the document has none, or when its lease has expired. If another run holds a live lease, the command fails and names that run's process, host and run ID, and when its lease runs out.
-- The holder renews its lease with a new `expires` five minutes ahead. Every save of the state renews it, and so does a write a minute after the last one. Between writes the holder `read`s the store every 15 seconds, and once more before each round and each deletion.
-- `steier abort`, from any machine, reads the document and writes it back with `abort: true`, changing nothing else. The holder sees this at its next read or save, and stops dispatching once the changes in flight finish.
-- Releasing the lock writes the document without the lease. A run that crashes leaves its lease in place. The first run after the lease expires takes it over, and says whose lease it took. That run adopts the crashed run's change in flight by its tag.
-- When a write finds that the version moved, the holder reads the document again and follows the rule in "Writers without the lock": an abort or a consumer record is merged and the write made again, a lease that now belongs to another run is `E_LOCK_LOST`, and any other change is `E_STATE_CONFLICT`.
-- A holder that cannot reach the store keeps trying. Once its lease has expired by its own clock, it counts the lock as lost.
-
-`steier status` shows the holder and when its lease expires, or that an expired lease is waiting to be taken over.
-
-`expires` is written by the holder's clock and compared against the clocks of other machines. If another machine's clock runs more than four minutes ahead of the holder's (the five-minute lease less the one-minute renewal), it can see a live lease as expired and take it over. The holder finds out at its next read, within 15 seconds, and stops. The compare-and-swap keeps the holder from overwriting the new holder's state, but both runs may have called providers in the meantime. Keep machines that share a store on NTP. A clock that runs behind only makes the others wait longer for a crashed run's lease.
-
-The local state file keeps a `flock` on `.steier/stages/<stage>/lock` instead. The system releases it the moment the process dies, so a crash never leaves the stage locked, and a local run makes no extra writes for its lock. `steier abort` there writes a marker file next to it.
-
-## Writers without the lock
-
-Two writers change a stage's state document without holding its stage lock, each with one `read` and one compare-and-swap `write`:
-
-- `steier abort`, from any machine, sets `lease.abort`.
-- Another project's apply that reads this stage's outputs with `steier.outputs` records itself in `consumers`, and takes its record out again once it stops reading them. That run loads this folder from this project, and resolves the handles in `config` with this project's secrets for the stage.
-
-`lease.abort` and `consumers` are the foreign fields. Each writer changes its own field and keeps every other one as stored, fields this steier does not know included, so a consumer's record leaves the holder's lease intact. When a write of the stage's own run fails with `E_STATE_CONFLICT`, the run reads the document again and compares it with its last write, or with a write whose result it never heard but the store kept:
-
-- Only the foreign fields differ: the run takes the stored consumers, and the abort flag when the lease is its own, and writes again on top. Neither write fails the save.
-- The run holds a lease, and the stored lease is another run's or gone: the run has lost the lock. That save and every later one fail with `E_LOCK_LOST`, the run stops before its next round, and it never writes over the new holder's state.
-- Anything else changed: the save fails with `E_STATE_CONFLICT`.
-
-The rule is the same for the local state file, where the foreign writer is another project's apply on the same machine.
-
-## Limits
-
-- Secrets stay local. `secrets.json` is still per machine, so each checkout sets the secrets it needs.
-- steier has no command to move state between stores. To switch, copy the document yourself: the local file's contents are what `read` returns.
+steier has no command that moves state between stores. To move a stage that already has state in `.steier/stages/<stage>/state.json`, store that file's contents as the stage's document in the backend, then add `state` to `steier.json`. Do this while no run holds the stage's lock.

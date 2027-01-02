@@ -19,7 +19,7 @@ export const ip = web.ip
 ## Install
 
 ```sh
-go install github.com/JayJamieson/steier/cmd/steier@latest
+go install github.com/JayJamieson/steier/cmd/steier@main
 ```
 
 This needs Go 1.27.
@@ -66,21 +66,24 @@ Every command takes `--dir` and `--json`. Commands that use a stage take `--stag
 
 A provider is a folder with a `schema.json` and a `driver.js`. A program names it by a path in the project, a folder of a GitHub repository at a ref, or the URL of an archive, and steier loads it at runtime. `steier lock` pins each remote source in `steier.lock` by its commit and a digest of its files, and every other command loads it by that pin. Drivers reach the outside world only through two modules steier supplies. `steier:http` sends requests over TCP or a unix socket. `steier:fs` hashes and stats project files.
 
-Slicer, in `providers/slicer`, is the first provider. See `docs/providers.md` to write another.
+Slicer, in `providers/slicer`, is the first provider. See [Writing a provider](docs/providers.md) to write another.
 
 ## Limitations
 
-- State is local to one machine unless `steier.json` names a state store. With a store, the stage lock is a lease in the state document, so a run on one machine locks out the others, and `steier abort` reaches it from anywhere. The lease expires by the clocks of the machines that share it, so keep those clocks in sync (`docs/stores.md`). Secrets are always local.
+- State is local to one machine unless `steier.json` names a state store. With a store, the stage lock is a lease in the state document, so a run on one machine locks out the others, and `steier abort` reaches it from anywhere. The lease expires by the clocks of the machines that share it, so keep those clocks in sync ([Share state between machines](docs/shared-state.md#keep-clocks-in-sync)). Secrets are always local.
 - A remote provider comes from GitHub or an https archive. There is no registry, and steier uses no git.
 - Entry files are JavaScript, not TypeScript.
-- The stage lock of the local state file needs a Unix system. A state store's lease does not.
+- The local state file, and its stage lock, need a Unix system. A state store does not.
 
 ## Documentation
 
-- `docs/reference.md` covers what a program can say. `steier reference` prints it.
-- `docs/how-it-works.md` covers how plan and apply work.
-- `docs/providers.md` covers writing a provider.
-- `docs/stores.md` covers keeping state somewhere other than `.steier/`.
+The documentation site is https://jayjamieson.github.io/steier/. Its pages are the Markdown files in `docs/`.
+
+- [The reference](docs/reference.md) covers what a program can say. `steier reference` prints it.
+- [How steier works](docs/how-it-works.md) covers how plan and apply work.
+- [Write a provider](docs/providers.md) and the [provider API](docs/provider-api.md) cover writing a provider.
+- [Write a state store](docs/stores.md) and the [state store API](docs/store-api.md) cover keeping state somewhere other than `.steier/`.
+- [Limitations](docs/limitations.md) lists what steier cannot do yet.
 
 The API design is inspired by Thermite.
 
