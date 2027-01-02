@@ -248,3 +248,79 @@ func TestAbortStopsDispatching(t *testing.T) {
 		t.Errorf("apply after abort = %+v, state %v", res, f.runner.State.Keys())
 	}
 }
+
+const buckets = `const fake = steier.provider("./fake")
+fake.s3.Bucket("assets", { name: "assets", location: "eu" }, { protect: true })
+fake.s3.Bucket("logs", { name: "logs" })
+`
+
+func (f *fixture) calls(since int) []string { return f.fake.Calls()[since:] }
+
+func TestProtectBlocksDeleteReplaceAndDestroy(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.write(buckets)
+	f.mustConverge()
+	if !f.runner.State.Get("fake.s3.Bucket:assets").Protect {
+		t.Fatal("the row does not record protect")
+	}
+	n := len(f.fake.Calls())
+
+	// Dropped from the program.
+	f.write(`steier.provider("./fake").s3.Bucket("logs", { name: "logs" })` + "\n")
+	if v := f.runner.Plan(ctx, f.project()); !v.Failed() || v.Stop.Code != "E_PROTECTED" {
+		t.Errorf("plan of an orphan delete = %+v", v.Stop)
+	}
+	if res := f.apply(nil); res.Code != "E_PROTECTED" {
+		t.Errorf("apply of an orphan delete = %+v", res)
+	}
+
+	// Replaced, while taking protect off in the same run.
+	f.write(strings.Replace(buckets, `location: "eu" }, { protect: true }`, `location: "us" }`, 1))
+	if res := f.apply(nil); res.Code != "E_PROTECTED" {
+		t.Errorf("apply of a replace = %+v", res)
+	}
+
+	if _, err := f.runner.DestroyPlan(); provider.Code(err) != "E_PROTECTED" {
+		t.Errorf("DestroyPlan = %v", err)
+	}
+	if res := f.runner.Destroy(ctx); res.Code != "E_PROTECTED" || f.runner.State.Len() != 2 {
+		t.Errorf("destroy = %+v, state %v", res, f.runner.State.Keys())
+	}
+	if got := f.calls(n); len(got) != 0 {
+		t.Errorf("protect let through provider calls %v", got)
+	}
+
+	// Taking protect off is a deploy of its own: a mark, with no provider
+	// call. Then the delete goes through.
+	f.write(strings.Replace(buckets, `, { protect: true }`, "", 1))
+	res := f.mustConverge()
+	if got := strings.Join(changed(res), ","); got != "mark fake.s3.Bucket:assets" || len(f.calls(n)) != 0 {
+		t.Errorf("taking protect off changed %s with calls %v", got, f.calls(n))
+	}
+	if f.runner.State.Get("fake.s3.Bucket:assets").Protect {
+		t.Error("the row still records protect")
+	}
+	f.write(`steier.provider("./fake").s3.Bucket("logs", { name: "logs" })` + "\n")
+	res = f.mustConverge()
+	if got := strings.Join(changed(res), ","); got != "delete fake.s3.Bucket:assets" {
+		t.Errorf("the delete after protect came off changed %s", got)
+	}
+}
+
+func TestSavedPlanApprovesAMark(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.write(strings.Replace(buckets, `, { protect: true }`, "", 1))
+	f.mustConverge()
+	f.write(buckets)
+	proj := f.project()
+	v := f.runner.Plan(ctx, proj)
+	if len(v.Changes) != 1 || v.Changes[0].Action != engine.Mark || !v.Changes[0].Options.Protect {
+		t.Fatalf("plan = %+v", v.Changes)
+	}
+	res := f.runner.Apply(ctx, proj, NewSaved(v, proj, f.runner.State))
+	if res.Status != Converged || !f.runner.State.Get("fake.s3.Bucket:assets").Protect {
+		t.Errorf("apply of the saved plan = %+v", res)
+	}
+}

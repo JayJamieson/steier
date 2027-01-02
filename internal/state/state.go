@@ -35,6 +35,9 @@ type Row struct {
 	// the row recorded, so the next plan updates it even though the program
 	// did not change.
 	Drifted bool `json:"drifted,omitempty"`
+	// Protect is the protect option as last applied. It still guards the
+	// row after the program stops declaring it.
+	Protect bool `json:"protect,omitempty"`
 }
 
 // State is one stage's rows, saved to its Store after every change so an

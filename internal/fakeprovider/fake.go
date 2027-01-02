@@ -29,6 +29,7 @@ var schema = provider.Schema{
 				{Name: "name", Type: provider.String},
 				{Name: "versioning", Type: provider.Boolean},
 				{Name: "tags", Type: provider.List},
+				{Name: "location", Type: provider.String, Replace: true},
 			},
 			Outputs: provider.Fields{
 				{Name: "arn", Type: provider.String},
