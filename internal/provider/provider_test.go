@@ -106,3 +106,24 @@ func TestSchemaTimeouts(t *testing.T) {
 		t.Error("a timeout for an operation there is not passed")
 	}
 }
+
+func TestSchemaTransient(t *testing.T) {
+	in := `{"name":"fake","transient":["E_RATE_LIMITED"],"types":{"a.B":{"props":{},"outputs":{},"transient":["E_BUSY"]},"a.C":{"props":{},"outputs":{}}}}`
+	s, err := ParseSchema([]byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		typ, code string
+		want      bool
+	}{{"fake.a.B", "E_RATE_LIMITED", true}, {"fake.a.B", "E_BUSY", true}, {"fake.a.C", "E_BUSY", false}, {"fake.a.C", "E_RATE_LIMITED", true}, {"fake.a.B", "", false}, {"fake.a.B", "E_NOT_FOUND", false}} {
+		if got := s.IsTransient(c.typ, c.code); got != c.want {
+			t.Errorf("IsTransient(%s, %q) = %v", c.typ, c.code, got)
+		}
+	}
+	for _, bad := range []string{`{"name":"fake","transient":["busy"],"types":{}}`, `{"name":"fake","types":{"a.B":{"props":{},"outputs":{},"transient":["E_busy"]}}}`} {
+		if _, err := ParseSchema([]byte(bad)); err == nil {
+			t.Errorf("%s passed Check", bad)
+		}
+	}
+}
