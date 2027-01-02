@@ -347,6 +347,9 @@ func (c *cli) finish(res apply.Result, done string, next func()) int {
 			} else {
 				fmt.Fprintf(c.stdout, "  fix: %s\n", d.Fix)
 			}
+			if len(d.Blocked) > 0 {
+				fmt.Fprintf(c.stdout, "  blocked by %s: %s\n", d.Key, strings.Join(d.Blocked, ", "))
+			}
 		}
 	}
 	return code

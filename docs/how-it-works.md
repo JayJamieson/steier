@@ -291,7 +291,9 @@ Without `state` in `steier.json`, the store is `state.json`, and its version is 
    Go      provider.WithFix(err, fix)
  diag.New(code, at, message, fix)  → fix empty: the catalog's, with the stage filled in
  plan --json    { plan, saved, diagnostics: [{ code, at, message, fix }] }   each rule a pass broke, previews too
- apply --json   { status, ..., diagnostics: [{ code, at, key, message, fix }] }  one per failed change
+                plan: { complete, summary: { create: 7 }, changes, stop, previews, outputs }
+ apply --json   { status, ..., diagnostics: [{ code, at, key, message, fix, blocked }] }  one per failed change
+                blocked: the keys left undone because they wait on it. A delete waits for its dependents
  terminal       the message, then "  fix: ..." under it
 ```
 
