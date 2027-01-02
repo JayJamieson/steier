@@ -804,3 +804,26 @@ func TestRetainThenAdopt(t *testing.T) {
 		t.Errorf("plan after the adoption = %s", planned(again))
 	}
 }
+
+func TestPauseEndsEarly(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if err := f.runner.pause(ctx, time.Hour); err == nil || time.Since(start) > 2*time.Second {
+		t.Errorf("a pause past its context = %v after %v", err, time.Since(start))
+	}
+	lock, err := f.stage.Lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	f.runner.Lock = lock
+	if ok, err := f.stage.RequestAbort(); !ok || err != nil {
+		t.Fatalf("RequestAbort = %v, %v", ok, err)
+	}
+	start = time.Now()
+	if err := f.runner.pause(context.Background(), time.Hour); err != nil || time.Since(start) > 2*time.Second {
+		t.Errorf("a pause after steier abort = %v after %v", err, time.Since(start))
+	}
+}
