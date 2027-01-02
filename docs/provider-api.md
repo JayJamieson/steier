@@ -11,7 +11,7 @@ This page is the contract between steier and a provider folder. It lists the fil
 | `components.js` | no | An ES module whose exports are [components](components.md). |
 | other `.js` files | no | Modules that `driver.js` or `components.js` import by a path starting with `./` or `../`. |
 
-steier loads a folder when a program names it in `steier.provider`, or when the state records it for a resource the program no longer declares. A folder with no `schema.json`, a `schema.json` that steier refuses, or types and reads without a `driver.js` fails the load with `E_PROVIDER_LOAD`. So does a folder with no types, no reads and no `components.js`, since it offers nothing.
+steier loads a folder when a program names it in `steier.provider`, or when the state records it for a resource the program no longer declares. A folder with no `schema.json`, a `schema.json` that steier refuses, or types and reads without a `driver.js` fails the load with `E_PROVIDER_LOAD`. So does a folder with no types, no reads and no `components.js`, since it offers nothing. A folder that steier loads only because the state records it fails without a code when it has no `schema.json`, a refused one, or no `driver.js`, so `--json` shows the diagnostic as `E_FAILED`.
 
 The `name` in `schema.json` names the provider, not the folder. One stage uses one source for each name. Two sources that give one name are `E_PROVIDER_VERSION_CONFLICT`.
 
