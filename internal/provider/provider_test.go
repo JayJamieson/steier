@@ -127,3 +127,18 @@ func TestSchemaTransient(t *testing.T) {
 		}
 	}
 }
+
+func TestSchemaWriteOnly(t *testing.T) {
+	ok := `{"name":"fake","types":{"a.B":{"props":{"password":{"type":"string","secret":true,"writeOnly":true}},"outputs":{}}}}`
+	s, err := ParseSchema([]byte(ok))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f, _ := s.Types["a.B"].Props.Get("password"); !f.WriteOnly {
+		t.Error("writeOnly did not decode")
+	}
+	bad := `{"name":"fake","types":{"a.B":{"props":{},"outputs":{"x":{"type":"string","writeOnly":true}}}}}`
+	if _, err := ParseSchema([]byte(bad)); err == nil {
+		t.Error("a writeOnly output passed Check")
+	}
+}

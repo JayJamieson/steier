@@ -260,3 +260,32 @@ export async function apply({ config }) {
 		}
 	}
 }
+
+func TestImport(t *testing.T) {
+	leakcheck.Check(t)
+	dir := filepath.Join(t.TempDir(), "p")
+	writeProvider(t, dir)
+	p, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := provider.ImportRequest{Env: provider.Env{Project: "lab", Stage: "dev", Dir: t.TempDir()}, Type: "echo.echo.Thing", Key: "echo.echo.Thing:a", Config: json.RawMessage(`{}`), Physical: "thing-7"}
+	if _, err := p.Import(context.Background(), req); provider.Code(err) != "E_NO_IMPORT" {
+		t.Errorf("Import from a driver with no import = %v", err)
+	}
+	_ = os.WriteFile(filepath.Join(dir, DriverFile), []byte(driverJS+`
+async function importThing({ type, key, tag, physical }) {
+  if (physical === "gone") throw Object.assign(new Error("no thing gone"), { name: "E_NOT_FOUND" });
+  return { props: { value: physical + " " + key + " " + tag }, outputs: { echo: type } };
+}
+export { importThing as import };
+`), 0o644)
+	got, err := p.Import(context.Background(), req)
+	if err != nil || got.Physical != "thing-7" || string(got.Props) != `{"value":"thing-7 echo.echo.Thing:a steier=lab/dev/echo.echo.Thing:a"}` || string(got.Outputs) != `{"echo":"echo.echo.Thing"}` {
+		t.Errorf("Import = %+v, %v", got, err)
+	}
+	req.Physical = "gone"
+	if _, err := p.Import(context.Background(), req); provider.Code(err) != "E_NOT_FOUND" {
+		t.Errorf("Import of nothing = %v", err)
+	}
+}

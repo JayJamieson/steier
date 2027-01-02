@@ -42,6 +42,11 @@ type Provider interface {
 	// lookup of something steier does not manage. The result is plain JSON
 	// and becomes a known value in the program.
 	Read(ctx context.Context, req ReadRequest) (json.RawMessage, error)
+	// Import describes a thing that already exists, by its physical ID,
+	// so a resource with the adopt option can take it over. It changes
+	// nothing. A provider that cannot import a type fails with
+	// E_NO_IMPORT.
+	Import(ctx context.Context, req ImportRequest) (ImportResult, error)
 }
 
 // Env is where a call runs: which project and stage, and the services
@@ -147,6 +152,26 @@ type ReadRequest struct {
 	Type   string
 	Config json.RawMessage
 	Args   json.RawMessage
+}
+
+// ImportRequest asks what is live under Physical, for the resource Key of
+// Type to take over.
+type ImportRequest struct {
+	Env      Env
+	Type     string
+	Key      string
+	Config   json.RawMessage
+	Physical string
+}
+
+// ImportResult is the thing as the resource would have recorded it, had
+// steier made it. Props are in the shape the program declares them, with
+// none of the props the schema marks writeOnly. Physical may put the ID
+// the way the provider records it.
+type ImportResult struct {
+	Physical string          `json:"physical"`
+	Props    json.RawMessage `json:"props"`
+	Outputs  json.RawMessage `json:"outputs"`
 }
 
 // codedError carries a stable code that steier prints and that reaches
