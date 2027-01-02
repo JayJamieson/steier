@@ -135,9 +135,30 @@ func stop(why error, before string) (Status, string, string) {
 func (r *Runner) Plan(ctx context.Context, proj *engine.Project) *View {
 	lk := engine.NewLookups()
 	pl := r.Engine.Plan(ctx, proj, r.State.JSON(), lk)
-	v := NewView(pl, r.State)
+	v := NewView(pl, r.State, rotatedRows(r.State.Snapshot(), r.Engine.Env.Secrets))
 	v.Pins = pinsOf(pl, lk)
+	v.secrets = provider.PinSecrets(planSecrets(pl), r.Engine.Env.Secrets, nil)
 	return v
+}
+
+// rotatedSince names a secret of pins whose value no longer matches its
+// pin. One r cannot resolve now is left to the call that uses it, which
+// fails with E_SECRET_MISSING.
+func rotatedSince(pins map[string]string, r provider.SecretResolver) string {
+	names := make([]string, 0, len(pins))
+	for n := range pins {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		if r == nil {
+			break
+		}
+		if v, err := r.Resolve(n); err == nil && !provider.PinMatches(pins[n], v) {
+			return n
+		}
+	}
+	return ""
 }
 
 // repin reads again each stack approved pins, into lk, and pins the same
@@ -197,6 +218,9 @@ func (r *Runner) Apply(ctx context.Context, proj *engine.Project, approved *Save
 		if approved.Stage != proj.Stage {
 			return end(Failed, "E_PLAN_STALE", "the plan is for stage %s, not %s", approved.Stage, proj.Stage)
 		}
+		if name := rotatedSince(approved.Secrets, r.Engine.Env.Secrets); name != "" {
+			return end(Failed, "E_SECRET_ROTATED", "secret %s changed since the plan. Plan again, and the plan shows what takes it as an update", name)
+		}
 		pins, moved := r.repin(ctx, approved.Pins, lk)
 		if moved != "" {
 			return end(Failed, "E_PLAN_STALE", "%s. Plan again", moved)
@@ -230,7 +254,7 @@ func (r *Runner) Apply(ctx context.Context, proj *engine.Project, approved *Save
 		}
 		used = append(used, p.Uses...)
 		rows := r.State.Snapshot()
-		markStale(p.Decls, rows)
+		markStale(p.Decls, rows, rotatedRows(rows, r.Engine.Env.Secrets))
 		byKey := map[string]engine.Decl{}
 		declared := map[string]bool{}
 		var moves []engine.Decl
@@ -612,10 +636,15 @@ func (r *Runner) applyOne(ctx context.Context, d engine.Decl) (adopted bool, err
 }
 
 // record stores the row for d: props and outputs as applied or adopted,
-// and the options it keeps.
+// the options it keeps and a pin of each secret the props take.
 func (r *Runner) record(ctx context.Context, d engine.Decl, props, outputs json.RawMessage, physical string) error {
+	var old map[string]string
+	if prior := r.State.Get(d.Key); prior != nil {
+		old = prior.Secrets
+	}
 	row := &state.Row{Type: d.Type, Provider: d.Provider, Config: d.Config, Props: props, Outputs: outputs, Deps: d.Deps, Physical: physical,
-		Protect: d.Options.Protect, Retain: d.Options.Retain, Timeouts: d.Options.Timeouts, Attempts: d.Options.Retry.Attempts}
+		Protect: d.Options.Protect, Retain: d.Options.Retain, Timeouts: d.Options.Timeouts, Attempts: d.Options.Retry.Attempts,
+		Secrets: provider.PinSecrets(provider.SecretNames(props), r.Engine.Env.Secrets, old)}
 	return r.State.Record(ctx, d.Key, row, r.Providers.Origin(d.Provider))
 }
 
