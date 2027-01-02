@@ -176,7 +176,7 @@ The Slicer provider is the folder `providers/slicer` in the steier repository.
 | `slicer.vm.Exec` | `vm`, `run` (secretOk), `env` (secretOk), `uid`, `cwd`, `triggers`, `allowFailure`, `destroy` | `exitCode`, `stdout` |
 | `slicer.vm.Download` | `vm`, `path`, `dest` (inside the project), `triggers` | `dest`, `sha256`, `bytes` |
 
-A VM can be adopted by its hostname. The others cannot (`E_NO_IMPORT`). Read: `slicer.groups.getGroup({ name })` returns `{ name, cpus, ramGb, count }`. An Exec runs again when its props change, so put what should re-run it in `triggers`. Output from an Exec has every secret value replaced with `***`.
+A VM can be adopted by its hostname. The others cannot (`E_NO_IMPORT`). An update whose VM is gone fails with `E_RESOURCE_GONE`, and so does an update of a File, Exec or Download on it. Slicer reuses hostnames, so an update that finds its VM's hostname on the VM of another resource of the stage fails with `E_OWNED`. Either way `steier refresh --write` drops the row, and the next plan creates it. Read: `slicer.groups.getGroup({ name })` returns `{ name, cpus, ramGb, count }`. An Exec runs again when its props change, so put what should re-run it in `triggers`. Output from an Exec has every secret value replaced with `***`.
 
 Config: `url` is the daemon's unix socket path (starting with `/` or `./`) or its http(s) URL. `token` is a secret handle sent as a bearer token, usually `steier.secret("slicer_token")` after `steier secret set slicer_token < ~/.slicer/token`. `group` is the default host group, needed when the daemon has more than one.
 
