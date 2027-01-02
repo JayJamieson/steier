@@ -219,7 +219,7 @@ func (c *cli) fail(err error) int {
 	if code != "" && !strings.Contains(msg, code) {
 		msg = code + ": " + msg
 	}
-	if c.json {
+	if c.json && code != "" {
 		writeJSON(c.stdout, map[string]string{"error": msg, "code": code})
 		return 1
 	}
